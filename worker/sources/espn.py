@@ -1,0 +1,469 @@
+"""ESPN public soccer API adapter — covers all 8 target competitions at Rp0 (no API key).
+
+Strictly ignores any odds/betting fields in upstream responses (PRD §2, §14).
+"""
+
+from __future__ import annotations
+
+import hashlib
+from datetime import datetime, timedelta, timezone
+from typing import Any
+
+import httpx
+
+from config import COMP_BY_CODE, COMPETITIONS, WIB, utc_now
+
+BASE = "https://site.api.espn.com/apis"
+HEADERS = {
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+    "Accept": "application/json",
+}
+
+
+def _color_hex(raw: str | None, fallback: str) -> str:
+    if not raw:
+        return fallback
+    c = raw.strip().lstrip("#")
+    if len(c) == 6 and all(ch in "0123456789abcdefABCDEF" for ch in c):
+        return f"#{c.upper()}"
+    return fallback
+
+
+def _deterministic_color(name: str) -> tuple[str, str]:
+    palette = [
+        ("#1D4ED8", "#FFFFFF"),
+        ("#B91C1C", "#FFFFFF"),
+        ("#047857", "#FFFFFF"),
+        ("#6D28D9", "#FFFFFF"),
+        ("#C2410C", "#FFFFFF"),
+        ("#0F766E", "#FFFFFF"),
+        ("#A21CAF", "#FFFFFF"),
+        ("#334155", "#F8FAFC"),
+        ("#B45309", "#FFFFFF"),
+        ("#0369A1", "#FFFFFF"),
+    ]
+    h = int(hashlib.md5(name.encode("utf-8")).hexdigest()[:8], 16)
+    return palette[h % len(palette)]
+
+
+def _parse_iso_utc(raw: str | None) -> str:
+    if not raw:
+        return utc_now().isoformat()
+    s = raw.strip()
+    if s.endswith("Z"):
+        s = s[:-1] + "+00:00"
+    try:
+        dt = datetime.fromisoformat(s)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.astimezone(timezone.utc).isoformat()
+    except ValueError:
+        return utc_now().isoformat()
+
+
+def _map_status(status_obj: dict[str, Any]) -> str:
+    st = status_obj.get("type") or {}
+    name = (st.get("name") or "").upper()
+    state = (st.get("state") or "").lower()
+    if "POSTPONE" in name or "CANCEL" in name:
+        return "POSTPONED"
+    if state == "post" or st.get("completed") is True or "FINAL" in name or "FULL_TIME" in name:
+        return "FINISHED"
+    if state == "in":
+        return "LIVE"
+    return "SCHEDULED"
+
+
+def _parse_team(t: dict[str, Any], country: str | None = None) -> dict[str, Any]:
+    tid = str(t.get("id") or "")
+    name = t.get("displayName") or t.get("name") or "Unknown"
+    short = t.get("shortDisplayName") or t.get("nickname") or name
+    abbr = (t.get("abbreviation") or "".join(w[0] for w in name.split()[:3]) or name[:3]).upper()[:3]
+    fb_p, fb_s = _deterministic_color(name)
+    color_p = _color_hex(t.get("color"), fb_p)
+    color_s = _color_hex(t.get("alternateColor"), fb_s)
+    if color_p.lower() == color_s.lower():
+        color_s = "#FFFFFF" if color_p.lower() != "#ffffff" else "#0F172A"
+    return {
+        "id": f"espn_{tid}" if tid else f"name_{hashlib.md5(name.lower().encode()).hexdigest()[:10]}",
+        "name": name,
+        "short_name": short,
+        "abbreviation": abbr,
+        "country": country,
+        "color_primary": color_p,
+        "color_secondary": color_s,
+        "ext_ids": {"espn": tid},
+    }
+
+
+class EspnClient:
+    def __init__(self, timeout: float = 15.0) -> None:
+        self.client = httpx.Client(headers=HEADERS, timeout=timeout, follow_redirects=True)
+
+    def close(self) -> None:
+        self.client.close()
+
+    def _get(self, url: str) -> dict[str, Any] | None:
+        try:
+            r = self.client.get(url)
+            if r.status_code == 200:
+                return r.json()
+        except Exception:
+            return None
+        return None
+
+    def fetch_scoreboard_window(
+        self,
+        comp_code: str,
+        days_back: int = 3,
+        days_ahead: int = 7,
+    ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+        """Fetch fixtures from [today_wib - days_back, today_wib + days_ahead].
+
+        Queries day-by-day (ESPN rejects cross-month ranges with HTTP 400).
+        """
+        comp = COMP_BY_CODE[comp_code]
+        slug = comp["espn_slug"]
+        today_wib = utc_now().astimezone(WIB).date()
+
+        teams_map: dict[str, dict[str, Any]] = {}
+        matches_map: dict[str, dict[str, Any]] = {}
+
+        # Query day-by-day across window (plus 1 day buffer for UTC/WIB boundary)
+        for offset in range(-days_back, days_ahead + 2):
+            day = today_wib + timedelta(days=offset)
+            dstr = day.strftime("%Y%m%d")
+            data = self._get(f"{BASE}/site/v2/sports/soccer/{slug}/scoreboard?dates={dstr}")
+            if not data:
+                continue
+            season_year = str((data.get("season") or {}).get("year") or today_wib.year)
+            season_str = f"{season_year}-{str(int(season_year) + 1)[-2:]}" if season_year.isdigit() else season_year
+
+            for ev in data.get("events") or []:
+                comps = ev.get("competitions") or []
+                if not comps:
+                    continue
+                c0 = comps[0]
+                competitors = c0.get("competitors") or []
+                home_c = next((x for x in competitors if x.get("homeAway") == "home"), None)
+                away_c = next((x for x in competitors if x.get("homeAway") == "away"), None)
+                if not home_c or not away_c:
+                    continue
+
+                ht = _parse_team(home_c.get("team") or {}, comp["country"] if comp["country"] != "Eropa" else None)
+                at = _parse_team(away_c.get("team") or {}, comp["country"] if comp["country"] != "Eropa" else None)
+                teams_map[ht["id"]] = ht
+                teams_map[at["id"]] = at
+
+                status = _map_status(c0.get("status") or ev.get("status") or {})
+                hs = home_c.get("score")
+                as_ = away_c.get("score")
+                home_score = int(hs) if (status in ("FINISHED", "LIVE") and str(hs).isdigit()) else None
+                away_score = int(as_) if (status in ("FINISHED", "LIVE") and str(as_).isdigit()) else None
+
+                venue_obj = c0.get("venue") or {}
+                addr = venue_obj.get("address") or {}
+                venue = venue_obj.get("fullName") or venue_obj.get("shortName")
+                city = addr.get("city")
+
+                officials = c0.get("officials") or []
+                referee = officials[0].get("displayName") if officials else None
+
+                notes = c0.get("notes") or []
+                stage = notes[0].get("headline") if notes else ((ev.get("season") or {}).get("slug") or "")
+                leg = c0.get("leg", {}).get("value") if isinstance(c0.get("leg"), dict) else None
+                agg_home = None
+                agg_away = None
+                if leg == 2:
+                    ah = home_c.get("aggregateScore")
+                    aa = away_c.get("aggregateScore")
+                    if str(ah).isdigit() and str(aa).isdigit():
+                        agg_home = int(ah)
+                        agg_away = int(aa)
+
+                mid = f"espn_{ev['id']}"
+                matches_map[mid] = {
+                    "id": mid,
+                    "competition_code": comp_code,
+                    "season": season_str,
+                    "matchday": str((ev.get("week") or {}).get("number") or "") or None,
+                    "stage": stage or comp["name"],
+                    "home_id": ht["id"],
+                    "away_id": at["id"],
+                    "kickoff_utc": _parse_iso_utc(ev.get("date") or c0.get("date")),
+                    "venue": venue,
+                    "city": city,
+                    "referee": referee,
+                    "status": status,
+                    "home_score": home_score,
+                    "away_score": away_score,
+                    "leg": leg,
+                    "agg_home": agg_home,
+                    "agg_away": agg_away,
+                    "ext_ids": {"espn": str(ev["id"]), "espn_slug": slug},
+                }
+
+        return list(teams_map.values()), list(matches_map.values())
+
+    def fetch_standings(self, comp_code: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+        comp = COMP_BY_CODE[comp_code]
+        slug = comp["espn_slug"]
+        data = self._get(f"{BASE}/v2/sports/soccer/{slug}/standings")
+        if not data:
+            return [], []
+
+        season_year = str((data.get("season") or {}).get("year") or utc_now().year)
+        season_str = f"{season_year}-{str(int(season_year) + 1)[-2:]}" if season_year.isdigit() else season_year
+
+        teams: list[dict[str, Any]] = []
+        rows: list[dict[str, Any]] = []
+        children = data.get("children") or []
+        if not children and data.get("standings"):
+            children = [{"standings": data["standings"]}]
+
+        for group in children:
+            entries = (group.get("standings") or {}).get("entries") or []
+            for idx, entry in enumerate(entries, start=1):
+                t_raw = entry.get("team")
+                if not isinstance(t_raw, dict):
+                    continue
+                t = _parse_team(t_raw, comp["country"] if comp["country"] != "Eropa" else None)
+                teams.append(t)
+                stats_by_name = {s.get("name"): s for s in (entry.get("stats") or [])}
+
+                def _stat_int(key: str, default: int = 0) -> int:
+                    s = stats_by_name.get(key) or {}
+                    v = s.get("value")
+                    if v is not None:
+                        try:
+                            return int(round(float(v)))
+                        except (ValueError, TypeError):
+                            pass
+                    dv = s.get("displayValue")
+                    try:
+                        return int(str(dv).replace("+", ""))
+                    except (ValueError, TypeError):
+                        return default
+
+                rank = _stat_int("rank", idx)
+                note = (entry.get("note") or {}).get("description")
+                rows.append(
+                    {
+                        "competition_code": comp_code,
+                        "season": season_str,
+                        "team_id": t["id"],
+                        "rank": rank,
+                        "played": _stat_int("gamesPlayed"),
+                        "won": _stat_int("wins"),
+                        "drawn": _stat_int("ties"),
+                        "lost": _stat_int("losses"),
+                        "gf": _stat_int("pointsFor"),
+                        "ga": _stat_int("pointsAgainst"),
+                        "gd": _stat_int("pointDifferential"),
+                        "points": _stat_int("points"),
+                        "form": (stats_by_name.get("form") or {}).get("displayValue"),
+                        "note": note,
+                    }
+                )
+        return teams, rows
+
+    def fetch_match_summary(self, espn_slug: str, espn_event_id: str) -> dict[str, Any] | None:
+        """Fetch detailed match summary: form (last 5), rosters/lineups, venue/referee, H2H, news."""
+        data = self._get(f"{BASE}/site/v2/sports/soccer/{espn_slug}/summary?event={espn_event_id}")
+        if not data:
+            return None
+
+        # Explicitly ignore betting/odds blocks
+        data.pop("odds", None)
+        data.pop("pickcenter", None)
+
+        out: dict[str, Any] = {
+            "venue": None,
+            "city": None,
+            "referee": None,
+            "forms": [],
+            "lineups": [],
+            "h2h": [],
+            "news": [],
+            "injuries": [],
+        }
+
+        gi = data.get("gameInfo") or {}
+        venue = gi.get("venue") or {}
+        out["venue"] = venue.get("fullName") or venue.get("shortName")
+        out["city"] = (venue.get("address") or {}).get("city")
+        officials = gi.get("officials") or []
+        if officials:
+            out["referee"] = officials[0].get("displayName")
+
+        # Last 5 games per team
+        for block in data.get("lastFiveGames") or []:
+            t_raw = block.get("team") or {}
+            tid = f"espn_{t_raw.get('id')}" if t_raw.get("id") else None
+            if not tid:
+                continue
+            for ev in (block.get("events") or [])[:5]:
+                hs = ev.get("homeTeamScore")
+                as_ = ev.get("awayTeamScore")
+                if not (str(hs).isdigit() and str(as_).isdigit()):
+                    continue
+                is_home = str(ev.get("homeTeamId")) == str(t_raw.get("id"))
+                gf = int(hs) if is_home else int(as_)
+                ga = int(as_) if is_home else int(hs)
+                res = "W" if gf > ga else ("D" if gf == ga else "L")
+                opp = ev.get("opponent") or {}
+                out["forms"].append(
+                    {
+                        "team_id": tid,
+                        "match_ref": f"espn_{ev.get('id')}",
+                        "match_date": _parse_iso_utc(ev.get("gameDate")),
+                        "opponent_name": opp.get("displayName") or "Unknown",
+                        "opponent_abbr": (opp.get("abbreviation") or "")[:3],
+                        "competition_name": ev.get("leagueAbbreviation") or ev.get("leagueName") or "",
+                        "is_home": is_home,
+                        "gf": gf,
+                        "ga": ga,
+                        "result": res,
+                    }
+                )
+
+        # Rosters / lineups
+        for r in data.get("rosters") or []:
+            t_raw = r.get("team") or {}
+            tid = f"espn_{t_raw.get('id')}" if t_raw.get("id") else None
+            if not tid:
+                continue
+            roster_list = r.get("roster") or []
+            players = []
+            for p in roster_list:
+                ath = p.get("athlete") or {}
+                pos = p.get("position") or {}
+                players.append(
+                    {
+                        "name": ath.get("displayName") or ath.get("shortName") or "Unknown",
+                        "jersey": str(p.get("jersey") or ""),
+                        "position": pos.get("abbreviation") or pos.get("displayName") or "",
+                        "starter": bool(p.get("starter")),
+                        "formation_place": p.get("formationPlace"),
+                    }
+                )
+            if players:
+                has_starters = sum(1 for p in players if p["starter"]) >= 11
+                out["lineups"].append(
+                    {
+                        "team_id": tid,
+                        "formation": r.get("formation") or None,
+                        "players": players,
+                        "is_official": has_starters,
+                    }
+                )
+
+        # H2H
+        for hblock in data.get("headToHeadGames") or []:
+            for ev in (hblock.get("events") or [])[:6]:
+                hs = ev.get("homeTeamScore")
+                as_ = ev.get("awayTeamScore")
+                if not (str(hs).isdigit() and str(as_).isdigit()):
+                    continue
+                home_name = (ev.get("homeTeam") or {}).get("displayName") or ev.get("homeTeamName") or "Home"
+                away_name = (ev.get("awayTeam") or {}).get("displayName") or ev.get("awayTeamName") or "Away"
+                out["h2h"].append(
+                    {
+                        "past_date": _parse_iso_utc(ev.get("gameDate")),
+                        "competition_name": ev.get("leagueAbbreviation") or ev.get("leagueName") or "",
+                        "home_team": home_name,
+                        "away_team": away_name,
+                        "home_score": int(hs),
+                        "away_score": int(as_),
+                    }
+                )
+
+        # Injuries (if ESPN populates them)
+        for iblock in data.get("injuries") or []:
+            t_raw = iblock.get("team") or {}
+            tid = f"espn_{t_raw.get('id')}" if t_raw.get("id") else None
+            if not tid:
+                continue
+            for inj in iblock.get("injuries") or []:
+                ath = inj.get("athlete") or {}
+                status_txt = (inj.get("status") or "").lower()
+                itype = "doubtful" if ("doubt" in status_txt or "question" in status_txt) else (
+                    "suspension" if "suspend" in status_txt else "injury"
+                )
+                out["injuries"].append(
+                    {
+                        "team_id": tid,
+                        "player_name": ath.get("displayName") or "Unknown",
+                        "type": itype,
+                        "detail": inj.get("shortComment") or inj.get("longComment") or inj.get("status") or "",
+                        "importance": "starter",
+                        "source": "ESPN FC",
+                        "source_url": f"https://www.espn.com/soccer/match/_/gameId/{espn_event_id}",
+                    }
+                )
+
+        # Match / League news attached to summary
+        news_obj = data.get("news")
+        if isinstance(news_obj, dict):
+            for art in (news_obj.get("articles") or [])[:6]:
+                href = ((art.get("links") or {}).get("web") or {}).get("href")
+                if href and art.get("headline"):
+                    out["news"].append(
+                        {
+                            "url": href,
+                            "title": art["headline"],
+                            "summary": art.get("description") or "",
+                            "published_at": _parse_iso_utc(art.get("published")),
+                        }
+                    )
+
+        return out
+
+    def fetch_league_news(self, comp_code: str) -> list[dict[str, Any]]:
+        comp = COMP_BY_CODE[comp_code]
+        data = self._get(f"{BASE}/site/v2/sports/soccer/{comp['espn_slug']}/news")
+        if not data:
+            return []
+        articles = []
+        for art in data.get("articles") or []:
+            href = ((art.get("links") or {}).get("web") or {}).get("href")
+            if not href or not art.get("headline"):
+                continue
+            articles.append(
+                {
+                    "url": href,
+                    "title": art["headline"],
+                    "summary": art.get("description") or "",
+                    "published_at": _parse_iso_utc(art.get("published")),
+                    "competition_code": comp_code,
+                }
+            )
+        return articles
+
+    def fetch_team_last_lineup(self, espn_slug: str, team_espn_id: str) -> dict[str, Any] | None:
+        """Fallback: derive predicted lineup from team's latest completed match if official lineup not out yet."""
+        data = self._get(f"{BASE}/site/v2/sports/soccer/{espn_slug}/teams/{team_espn_id}/schedule")
+        if not data:
+            return None
+        events = data.get("events") or []
+        completed = []
+        for ev in events:
+            comps = ev.get("competitions") or []
+            if comps and _map_status(comps[0].get("status") or {}) == "FINISHED":
+                completed.append(ev)
+        if not completed:
+            return None
+        last_ev = completed[-1]
+        summary = self.fetch_match_summary(espn_slug, str(last_ev["id"]))
+        if not summary:
+            return None
+        target_tid = f"espn_{team_espn_id}"
+        for lu in summary["lineups"]:
+            if lu["team_id"] == target_tid and lu["players"]:
+                return {
+                    "team_id": target_tid,
+                    "formation": lu["formation"],
+                    "players": lu["players"],
+                    "is_official": False,  # Clearly marked as predicted lineup
+                }
+        return None

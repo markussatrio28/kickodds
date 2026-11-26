@@ -1,0 +1,26 @@
+# Dependencies
+node_modules/
+.pnp
+.pnp.js
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# Next.js
+web/.next/
+web/out/
+
+# Environment
+.env
+.env.local
+.env*.local
+
+# Local cache / DB / logs
+*.log
+.DS_Store
+Thumbs.db
+worker/.cache/
+data/*.db
+data/*.db-wal
+data/*.db-shm
