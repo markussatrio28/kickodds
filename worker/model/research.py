@@ -322,6 +322,10 @@ def build_consistent_conclusion_id(
     if ev_parts:
         mid = " Hal ini didukung oleh " + " serta ".join(ev_parts) + "."
 
-    qual_tail = f" Catatan isu skuad: {key_qual_note}." if key_qual_note else ""
+    qual_tail = ""
+    if key_qual_note:
+        clean_note = key_qual_note.strip().rstrip(".:\"' ")
+        if clean_note:
+            qual_tail = f" Catatan berita: {clean_note}."
     end = f" Skor paling mungkin adalah {primary_score} dengan tingkat keyakinan {confidence.lower()}."
     return (lead + "." + mid + qual_tail + end).replace("..", ".")

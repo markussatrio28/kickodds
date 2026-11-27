@@ -23,9 +23,9 @@ export default function AboutPage() {
             <span className="font-mono text-[11px] font-bold text-sky-400">LAPIS 1 · STATISTIK</span>
             <h3 className="text-sm font-bold text-white">Dixon-Coles + Club Elo</h3>
             <p className="text-slate-300">
-              Menghitung ekspektasi gol (λ) masing-masing tim berdasarkan kekuatan serang/bertahan dengan
-              peluruhan waktu, rating Club Elo dinamis, tren 5 laga terakhir, rekor H2H, keuntungan
-              kandang, jeda istirahat, dan daftar pemain cedera/skorsing.
+              Menghitung ekspektasi gol (λ) masing-masing tim berdasarkan kekuatan serang/bertahan
+              kandang &amp; tandang terpisah, rating Club Elo dinamis, produktivitas gol &amp; xG
+              berbasis tembakan (5 laga terakhir), klasemen, H2H, jeda istirahat, dan cedera/skorsing.
             </p>
           </div>
 

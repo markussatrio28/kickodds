@@ -48,8 +48,11 @@ def run() -> dict[str, int]:
                   correct_1x2, correct_score, brier, log_loss, evaluated_at
                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(match_id) DO UPDATE SET
+                  prediction_id=excluded.prediction_id,
                   actual_result=excluded.actual_result,
+                  predicted_result=excluded.predicted_result,
                   actual_score=excluded.actual_score,
+                  predicted_score=excluded.predicted_score,
                   correct_1x2=excluded.correct_1x2,
                   correct_score=excluded.correct_score,
                   brier=excluded.brier,

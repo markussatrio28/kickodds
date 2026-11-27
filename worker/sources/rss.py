@@ -13,8 +13,14 @@ import httpx
 
 from config import RSS_FEEDS, is_whitelisted_url, utc_now
 
-HEADERS = {"User-Agent": "KickOdds/1.0 (+https://kickodds.app)"}
+HEADERS = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"}
 TAG_RE = re.compile(r"<[^>]+>")
+
+# Targeted injury/suspension/squad Google News RSS restricted strictly to PRD §7.1 whitelist domains
+WHITELIST_GNEWS_QUERIES = [
+    "https://news.google.com/rss/search?q=(Premier+League+OR+Champions+League)+injury+OR+suspended+OR+%22ruled+out%22+(site:bbc.co.uk+OR+site:theguardian.com+OR+site:skysports.com+OR+site:espn.com+OR+site:goal.com)+when:7d&hl=en-GB&gl=GB&ceid=GB:en",
+    "https://news.google.com/rss/search?q=(La+Liga+OR+Serie+A+OR+Bundesliga+OR+Ligue+1+OR+Europa+League)+injury+OR+suspended+OR+%22ruled+out%22+(site:bbc.co.uk+OR+site:theguardian.com+OR+site:skysports.com+OR+site:espn.com+OR+site:goal.com)+when:7d&hl=en-GB&gl=GB&ceid=GB:en",
+]
 
 
 def _clean_text(raw: str | None) -> str:
@@ -93,6 +99,40 @@ def fetch_rss_articles(max_per_feed: int = 35) -> list[dict[str, Any]]:
                         "source_name": label or default_source,
                         "title": title,
                         "summary": desc,
+                        "published_at": _parse_pubdate(pub),
+                    }
+                )
+
+        # Also fetch targeted injury/suspension news from whitelisted outlets via Google News RSS
+        for gn_url in WHITELIST_GNEWS_QUERIES:
+            try:
+                r = client.get(gn_url)
+                if r.status_code != 200:
+                    continue
+                root = ET.fromstring(r.content)
+            except Exception:
+                continue
+            for item in root.findall(".//item")[:40]:
+                src_el = item.find("source")
+                src_url = (src_el.attrib.get("url") or "").strip() if src_el is not None else ""
+                allowed, matched_dom, label = is_whitelisted_url(src_url)
+                if not allowed:
+                    continue
+                title = _clean_text(item.findtext("title"))
+                # Strip trailing " - BBC Sport" publisher suffix
+                title = re.sub(r"\s+-\s+[^-]+$", "", title).strip()
+                link = (item.findtext("link") or "").strip()
+                pub = item.findtext("pubDate")
+                if not title or not link or link in seen_urls:
+                    continue
+                seen_urls.add(link)
+                articles.append(
+                    {
+                        "url": link,
+                        "domain": matched_dom,
+                        "source_name": label or (src_el.text.strip() if src_el is not None and src_el.text else matched_dom),
+                        "title": title,
+                        "summary": _clean_text(item.findtext("description")),
                         "published_at": _parse_pubdate(pub),
                     }
                 )

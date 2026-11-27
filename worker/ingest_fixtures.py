@@ -201,24 +201,37 @@ def run(days_back: int = 3, days_ahead: int = 7) -> dict[str, int]:
                         (s.get("venue"), s.get("city"), s.get("referee"), now, mid),
                     )
 
+                match_xg = s.get("match_xg") or {}
+                for tid_x, (xgf, xga) in match_xg.items():
+                    conn.execute(
+                        "UPDATE team_form SET xg_for=?, xg_against=? WHERE team_id=? AND match_ref=?",
+                        (xgf, xga, tid_x, mid),
+                    )
+
                 for f in s.get("forms") or []:
                     # Ensure team exists before inserting FK
                     exists = conn.execute("SELECT 1 FROM teams WHERE id = ?", (f["team_id"],)).fetchone()
                     if not exists:
                         continue
+                    xgf, xga = (None, None)
+                    if f["match_ref"] == mid and f["team_id"] in match_xg:
+                        xgf, xga = match_xg[f["team_id"]]
                     conn.execute(
                         """
                         INSERT INTO team_form
-                          (team_id, match_ref, match_date, opponent_name, opponent_abbr, competition_name, is_home, gf, ga, result)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                          (team_id, match_ref, match_date, opponent_name, opponent_abbr, competition_name, is_home, gf, ga, xg_for, xg_against, result)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         ON CONFLICT(team_id, match_ref) DO UPDATE SET
-                          gf=excluded.gf, ga=excluded.ga, result=excluded.result
+                          gf=excluded.gf, ga=excluded.ga,
+                          xg_for=COALESCE(excluded.xg_for, team_form.xg_for),
+                          xg_against=COALESCE(excluded.xg_against, team_form.xg_against),
+                          result=excluded.result
                         """,
                         (
                             f["team_id"], f["match_ref"], f["match_date"],
                             f["opponent_name"], f.get("opponent_abbr"),
                             f.get("competition_name"), 1 if f["is_home"] else 0,
-                            f["gf"], f["ga"], f["result"],
+                            f["gf"], f["ga"], xgf, xga, f["result"],
                         ),
                     )
                     forms_saved += 1

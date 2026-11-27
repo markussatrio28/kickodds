@@ -11,6 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from config import is_dini_hari_wib, is_whitelisted_url, to_wib
 from model.dixon_coles import (
+    calibrate_1x2,
     confidence_label,
     extract_top_scores,
     matrix_to_1x2,
@@ -18,7 +19,9 @@ from model.dixon_coles import (
     score_matrix,
     simulate_knockout_progression,
 )
+from model.elo import EloEngine
 from model.research import RawFactor, apply_qualitative_cap, validate_news_factors
+from predict import _clean_qual_note, _estimate_missing_dc_params
 
 
 class TestKickOddsCore(unittest.TestCase):
@@ -86,6 +89,26 @@ class TestKickOddsCore(unittest.TestCase):
         hm, am = apply_qualitative_cap(valid)
         self.assertEqual(hm, 0.85)
         self.assertEqual(am, 1.0)
+
+    def test_temperature_calibration_damps_extreme_favorites(self) -> None:
+        ph, pd, pa = calibrate_1x2(0.86, 0.09, 0.05, temperature=1.12)
+        self.assertAlmostEqual(ph + pd + pa, 1.0, places=6)
+        self.assertLess(ph, 0.86)
+        self.assertGreater(ph, 0.78)
+
+    def test_unknown_team_elo_and_dc_fallback_and_clean_note(self) -> None:
+        elo = EloEngine()
+        weak_ucl = elo.estimate_unknown_elo("UCL", rank=33, total_teams=36, ppg=0.5, gd_per_game=-1.6)
+        strong_uel = elo.estimate_unknown_elo("UEL", rank=2, total_teams=36, ppg=2.4, gd_per_game=1.5)
+        self.assertLess(weak_ucl, 1400.0)
+        self.assertGreater(strong_uel, 1520.0)
+
+        att, defn = _estimate_missing_dc_params("UCL", {"played": 5, "gf": 4, "ga": 14}, {"count": 0})
+        self.assertLess(defn, -0.25)  # Conceding 2.8/game => weak defense
+
+        note = _clean_qual_note('Momentum positif: "Champions League: Lille comeback adds to Bayer...')
+        self.assertNotIn('"', note)
+        self.assertEqual(note, "momentum positif")
 
 
 if __name__ == "__main__":

@@ -14,7 +14,10 @@ export default async function TrackRecordPage() {
   ]);
 
   const overallBt = backtests.find((b) => b.competition_code === "ALL");
-  const leagueBts = backtests.filter((b) => b.competition_code !== "ALL");
+  const tierBts = ["Tinggi", "Sedang", "Rendah"]
+    .map((t) => backtests.find((b) => b.competition_code === "CONF" && b.season === t))
+    .filter((x): x is NonNullable<typeof x> => Boolean(x));
+  const leagueBts = backtests.filter((b) => b.competition_code !== "ALL" && b.competition_code !== "CONF");
 
   // Live evaluated metrics
   const nEval = evaluated.length;
@@ -85,6 +88,44 @@ export default async function TrackRecordPage() {
               <p className="mt-1 text-[11px] text-slate-500">Acak seragam = 1,0986</p>
             </div>
           </div>
+
+          {/* Accuracy by Confidence Tier */}
+          {tierBts.length > 0 && (
+            <div className="rounded-2xl border border-slate-800 bg-[#111827] p-5">
+              <h3 className="text-sm font-bold text-white mb-1">
+                Akurasi per Tingkat Keyakinan
+              </h3>
+              <p className="text-xs text-slate-400 mb-3.5">
+                Sepak bola punya banyak laga berimbang (35–50%). Pada laga berkeyakinan tinggi (peluang ≥ 60%), ketepatan model jauh lebih tinggi.
+              </p>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                {tierBts.map((t) => {
+                  const accent =
+                    t.season === "Tinggi"
+                      ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-300"
+                      : t.season === "Sedang"
+                      ? "border-sky-500/30 bg-sky-500/10 text-sky-300"
+                      : "border-amber-500/25 bg-amber-500/5 text-amber-300";
+                  const range =
+                    t.season === "Tinggi" ? "Peluang ≥ 60%" : t.season === "Sedang" ? "Peluang 45–59%" : "Peluang < 45%";
+                  return (
+                    <div key={t.season} className={`rounded-xl border p-4 ${accent}`}>
+                      <div className="flex items-center justify-between text-xs font-semibold">
+                        <span>Keyakinan {t.season}</span>
+                        <span className="font-mono text-[11px] opacity-80">{range}</span>
+                      </div>
+                      <p className="mt-2 font-mono text-2xl font-extrabold text-white">
+                        {t.accuracy_1x2.toFixed(1)}%
+                      </p>
+                      <p className="mt-1 text-[11px] text-slate-300 font-mono">
+                        {t.total_matches.toLocaleString("id-ID")} laga · Brier {t.brier_score.toFixed(3)} · Skor {t.accuracy_score.toFixed(1)}%
+                      </p>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
 
           {/* Calibration Bar Chart */}
           {overallBt.calibration.length > 0 && (

@@ -10,6 +10,7 @@ venv/
 # Next.js
 web/.next/
 web/out/
+web/*.tsbuildinfo
 
 # Environment
 .env

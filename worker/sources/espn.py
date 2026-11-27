@@ -286,7 +286,37 @@ class EspnClient:
             "h2h": [],
             "news": [],
             "injuries": [],
+            "match_xg": {},  # team_id -> (xg_for, xg_against) from shots/SoT/penalties/corners
         }
+
+        # Compute shot-based Expected Goals (xG) from boxscore for completed matches
+        bs_teams = (data.get("boxscore") or {}).get("teams") or []
+        if len(bs_teams) == 2:
+            team_xgs: list[tuple[str, float]] = []
+            for bt in bs_teams:
+                tid_raw = (bt.get("team") or {}).get("id")
+                if not tid_raw:
+                    continue
+                stats_map = {s.get("name"): s.get("displayValue") for s in (bt.get("statistics") or [])}
+
+                def _num(key: str) -> float:
+                    try:
+                        return float(stats_map.get(key) or 0.0)
+                    except (ValueError, TypeError):
+                        return 0.0
+
+                shots = _num("totalShots")
+                sot = _num("shotsOnTarget")
+                pen_shots = _num("penaltyKickShots")
+                corners = _num("wonCorners")
+                if shots > 0 or sot > 0:
+                    non_pen_sot = max(0.0, sot - pen_shots)
+                    off_target = max(0.0, shots - sot)
+                    xg = 0.31 * non_pen_sot + 0.065 * off_target + 0.76 * pen_shots + 0.02 * corners
+                    team_xgs.append((f"espn_{tid_raw}", round(min(5.5, xg), 2)))
+            if len(team_xgs) == 2:
+                out["match_xg"][team_xgs[0][0]] = (team_xgs[0][1], team_xgs[1][1])
+                out["match_xg"][team_xgs[1][0]] = (team_xgs[1][1], team_xgs[0][1])
 
         gi = data.get("gameInfo") or {}
         venue = gi.get("venue") or {}
@@ -421,7 +451,7 @@ class EspnClient:
 
     def fetch_league_news(self, comp_code: str) -> list[dict[str, Any]]:
         comp = COMP_BY_CODE[comp_code]
-        data = self._get(f"{BASE}/site/v2/sports/soccer/{comp['espn_slug']}/news")
+        data = self._get(f"{BASE}/site/v2/sports/soccer/{comp['espn_slug']}/news?limit=25")
         if not data:
             return []
         articles = []

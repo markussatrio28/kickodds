@@ -18,13 +18,14 @@ from model import backtest
 
 def main() -> None:
     skip_bt = "--skip-backtest" in sys.argv
+    force = "--force" in sys.argv
     print("=== KickOdds Full Pipeline ===")
     init_db()
     if not skip_bt:
         backtest.run_backtest(save_to_db=True)
     ingest_fixtures.run(days_back=3, days_ahead=7)
     ingest_squads_news.run(only_lineups=False)
-    predict.run(include_recent_finished=True)
+    predict.run(include_recent_finished=True, force=force)
     evaluate.run()
     sync_all_to_supabase()
     print("=== Pipeline Complete ===")

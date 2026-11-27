@@ -86,9 +86,16 @@ function FormCard({ teamName, entries }: { teamName: string; entries: FormEntry[
                     {e.competition_name ? ` · ${e.competition_name}` : ""}
                   </p>
                 </div>
-                <span className="font-mono tabular-nums font-bold text-slate-100 shrink-0">
-                  {e.gf} - {e.ga}
-                </span>
+                <div className="text-right shrink-0">
+                  <span className="font-mono tabular-nums font-bold text-slate-100 block">
+                    {e.gf} - {e.ga}
+                  </span>
+                  {e.xg_for != null && e.xg_against != null && (
+                    <span className="font-mono text-[10px] text-sky-400/80">
+                      xG {e.xg_for.toFixed(1)}–{e.xg_against.toFixed(1)}
+                    </span>
+                  )}
+                </div>
               </div>
             ))}
           </div>

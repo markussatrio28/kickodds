@@ -1,9 +1,9 @@
-"""Dixon-Coles bivariate Poisson model, score matrix, calibration, and knockout tie simulator."""
+"""Dixon-Coles bivariate Poisson model with Home/Away splits, temperature calibration, and knockout simulator."""
 
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
@@ -13,6 +13,8 @@ from scipy.optimize import minimize
 MAX_GOALS = 6
 DEFAULT_HOME_ADV = 0.25
 DEFAULT_RHO = -0.075
+# Temperature scaling calibrated on 3-season walk-forward backtest (fixes 80-100% overconfidence)
+DEFAULT_CALIBRATION_TEMP = 1.12
 
 
 def dixon_coles_tau(x: int, y: int, lam: float, mu: float, rho: float) -> float:
@@ -49,15 +51,37 @@ def score_matrix(lam_home: float, lam_away: float, rho: float = DEFAULT_RHO, max
     return mat
 
 
-def matrix_to_1x2(mat: np.ndarray) -> tuple[float, float, float]:
-    """Return raw floating probabilities (p_home, p_draw, p_away) summing to 1.0."""
+def calibrate_1x2(
+    p_home: float,
+    p_draw: float,
+    p_away: float,
+    temperature: float = DEFAULT_CALIBRATION_TEMP,
+) -> tuple[float, float, float]:
+    """Smooth temperature scaling in log-probability space to eliminate extreme-favorite overconfidence."""
+    t = max(0.7, min(1.5, temperature))
+    eps = 1e-6
+    vh = max(eps, p_home) ** (1.0 / t)
+    vd = max(eps, p_draw) ** (1.0 / t)
+    va = max(eps, p_away) ** (1.0 / t)
+    s = vh + vd + va
+    return vh / s, vd / s, va / s
+
+
+def matrix_to_1x2(
+    mat: np.ndarray,
+    temperature: float = DEFAULT_CALIBRATION_TEMP,
+) -> tuple[float, float, float]:
+    """Return calibrated floating probabilities (p_home, p_draw, p_away) summing to 1.0."""
     p_home = float(np.tril(mat, k=-1).sum())
     p_draw = float(np.trace(mat))
     p_away = float(np.triu(mat, k=1).sum())
     s = p_home + p_draw + p_away
     if s <= 0:
         return 1 / 3, 1 / 3, 1 / 3
-    return p_home / s, p_draw / s, p_away / s
+    ph, pd, pa = p_home / s, p_draw / s, p_away / s
+    if abs(temperature - 1.0) > 1e-4:
+        return calibrate_1x2(ph, pd, pa, temperature=temperature)
+    return ph, pd, pa
 
 
 def round_1x2_to_100(p_home: float, p_draw: float, p_away: float) -> tuple[int, int, int]:
@@ -66,7 +90,6 @@ def round_1x2_to_100(p_home: float, p_draw: float, p_away: float) -> tuple[int, 
     ints = [max(1, int(round(v))) for v in raw]
     diff = 100 - sum(ints)
     if diff != 0:
-        # Adjust the largest bucket per PRD F-06
         idx = int(np.argmax(raw))
         ints[idx] = max(1, ints[idx] + diff)
     return ints[0], ints[1], ints[2]
@@ -80,7 +103,6 @@ def extract_top_scores(
     top_k: int = 3,
 ) -> list[dict[str, Any]]:
     """Extract primary predicted score + 2 alternatives, enforcing F-08 outcome consistency."""
-    # Determine dominant 1X2 outcome
     if p_home_int >= p_draw_int and p_home_int >= p_away_int:
         dominant = "H"
     elif p_away_int >= p_home_int and p_away_int >= p_draw_int:
@@ -95,7 +117,6 @@ def extract_top_scores(
             all_cells.append({"score": f"{h}-{a}", "prob": round(float(mat[h, a]) * 100.0, 1), "outcome": outcome})
     all_cells.sort(key=lambda c: c["prob"], reverse=True)
 
-    # Primary score MUST match the dominant 1X2 outcome (PRD F-08)
     primary = next((c for c in all_cells if c["outcome"] == dominant), all_cells[0])
     chosen = [{"score": primary["score"], "prob": primary["prob"]}]
     for c in all_cells:
@@ -127,9 +148,8 @@ def simulate_knockout_progression(
     """Compute 2nd-leg qualification % (90m + extra time Poisson + 50/50 penalties, PRD F-12)."""
     p_qual_home = 0.0
     p_qual_away = 0.0
-    # Extra-time 30m expected goals (~1/3 of 90m)
     et_mat = score_matrix(lam_home / 3.0, lam_away / 3.0, rho=0.0, max_goals=3)
-    et_h, et_d, et_a = matrix_to_1x2(et_mat)
+    et_h, et_d, et_a = matrix_to_1x2(et_mat, temperature=1.0)
     et_home_win = et_h + 0.5 * et_d
     et_away_win = et_a + 0.5 * et_d
 
@@ -162,18 +182,36 @@ class LeagueDCParams:
     home_adv: float
     intercept: float
     rho: float
+    # Shrunk venue-specific residuals: home_att_delta, home_def_delta, away_att_delta, away_def_delta
+    home_att_delta: dict[str, float] = field(default_factory=dict)
+    home_def_delta: dict[str, float] = field(default_factory=dict)
+    away_att_delta: dict[str, float] = field(default_factory=dict)
+    away_def_delta: dict[str, float] = field(default_factory=dict)
+
+    def team_home_params(self, team_key: str) -> tuple[float, float] | None:
+        if team_key not in self.attack:
+            return None
+        return (
+            self.attack[team_key] + self.home_att_delta.get(team_key, 0.0),
+            self.defense[team_key] + self.home_def_delta.get(team_key, 0.0),
+        )
+
+    def team_away_params(self, team_key: str) -> tuple[float, float] | None:
+        if team_key not in self.attack:
+            return None
+        return (
+            self.attack[team_key] + self.away_att_delta.get(team_key, 0.0),
+            self.defense[team_key] + self.away_def_delta.get(team_key, 0.0),
+        )
 
 
 def fit_dixon_coles_league(
     matches: list[dict[str, Any]],
     ref_date: str | None = None,
-    xi: float = 0.0018,
-    l2_reg: float = 0.08,
+    xi: float = 0.0020,
+    l2_reg: float = 0.12,
 ) -> LeagueDCParams:
-    """Fit time-decayed Dixon-Coles attack/defense parameters via L-BFGS-B.
-
-    Fast vectorized objective: fits ~1,100 matches in < 0.25s.
-    """
+    """Fit time-decayed Dixon-Coles attack/defense + Empirical-Bayes Home/Away splits via L-BFGS-B."""
     if not matches:
         return LeagueDCParams([], {}, {}, DEFAULT_HOME_ADV, 0.15, DEFAULT_RHO)
 
@@ -197,7 +235,6 @@ def fit_dixon_coles_league(
     )
     weights = np.exp(-xi * days_ago)
 
-    # Parameter vector: [attack(n), defense(n), home_adv, intercept]
     x0 = np.zeros(2 * n_teams + 2, dtype=float)
     x0[-2] = DEFAULT_HOME_ADV
     x0[-1] = math.log(max(0.8, float(np.mean(ag))))
@@ -213,7 +250,6 @@ def fit_dixon_coles_league(
         lam = np.exp(log_lam)
         mu = np.exp(log_mu)
 
-        # Weighted Poisson NLL + L2 regularization (keeps ratings centered & well-posed)
         loss = float(np.sum(weights * (lam - hg * log_lam + mu - ag * log_mu)))
         loss += 0.5 * l2_reg * float(np.sum(att ** 2) + np.sum(defn ** 2))
 
@@ -238,9 +274,38 @@ def fit_dixon_coles_league(
     h_adv = float(np.clip(p[-2], 0.05, 0.55))
     mu0 = float(np.clip(p[-1], -0.4, 0.7))
 
-    # Estimate rho quickly on 1D grid [-0.15, 0.05]
     lam_v = np.exp(np.clip(mu0 + h_adv + att[h_idx] - defn[a_idx], -3.0, 2.5))
     mu_v = np.exp(np.clip(mu0 + att[a_idx] - defn[h_idx], -3.0, 2.5))
+
+    # Empirical-Bayes Home/Away venue-specific residual splits (shrunk heavily by prior=16 games)
+    prior_w = 16.0
+    home_att_d: dict[str, float] = {}
+    home_def_d: dict[str, float] = {}
+    away_att_d: dict[str, float] = {}
+    away_def_d: dict[str, float] = {}
+
+    for i, t in enumerate(team_set):
+        hm = h_idx == i
+        am = a_idx == i
+        wh = float(np.sum(weights[hm]))
+        wa = float(np.sum(weights[am]))
+        if wh > 1.0:
+            obs_gf_h = float(np.sum(weights[hm] * hg[hm]))
+            exp_gf_h = float(np.sum(weights[hm] * lam_v[hm]))
+            obs_ga_h = float(np.sum(weights[hm] * ag[hm]))
+            exp_ga_h = float(np.sum(weights[hm] * mu_v[hm]))
+            shrink_h = wh / (wh + prior_w)
+            home_att_d[t] = float(np.clip(shrink_h * math.log((obs_gf_h + 1.5) / (exp_gf_h + 1.5)), -0.18, 0.18))
+            home_def_d[t] = float(np.clip(-shrink_h * math.log((obs_ga_h + 1.5) / (exp_ga_h + 1.5)), -0.18, 0.18))
+        if wa > 1.0:
+            obs_gf_a = float(np.sum(weights[am] * ag[am]))
+            exp_gf_a = float(np.sum(weights[am] * mu_v[am]))
+            obs_ga_a = float(np.sum(weights[am] * hg[am]))
+            exp_ga_a = float(np.sum(weights[am] * lam_v[am]))
+            shrink_a = wa / (wa + prior_w)
+            away_att_d[t] = float(np.clip(shrink_a * math.log((obs_gf_a + 1.5) / (exp_gf_a + 1.5)), -0.18, 0.18))
+            away_def_d[t] = float(np.clip(-shrink_a * math.log((obs_ga_a + 1.5) / (exp_ga_a + 1.5)), -0.18, 0.18))
+
     low_mask = (hg <= 1) & (ag <= 1)
     best_rho = DEFAULT_RHO
     if np.any(low_mask):
@@ -263,34 +328,14 @@ def fit_dixon_coles_league(
         home_adv=h_adv,
         intercept=mu0,
         rho=best_rho,
+        home_att_delta=home_att_d,
+        home_def_delta=home_def_d,
+        away_att_delta=away_att_d,
+        away_def_delta=away_def_d,
     )
 
 
-def pav_isotonic_1d(y: np.ndarray, w: np.ndarray | None = None) -> np.ndarray:
-    """Pure-NumPy Pool Adjacent Violators isotonic regression (zero sklearn dependency)."""
-    n = len(y)
-    if n == 0:
-        return y.copy()
-    wt = np.ones(n, dtype=float) if w is None else w.astype(float)
-    blocks: list[list[float]] = []  # [sum_wy, sum_w, start_idx, end_idx]
-    for i in range(n):
-        blocks.append([float(wt[i] * y[i]), float(wt[i]), i, i])
-        while len(blocks) >= 2 and (blocks[-2][0] / blocks[-2][1]) > (blocks[-1][0] / blocks[-1][1]):
-            b2 = blocks.pop()
-            blocks[-1][0] += b2[0]
-            blocks[-1][1] += b2[1]
-            blocks[-1][3] = b2[3]
-    out = np.empty(n, dtype=float)
-    for swy, sw, s, e in blocks:
-        out[s : e + 1] = swy / sw
-    return out
-
-
 def compute_brier(p_home: float, p_draw: float, p_away: float, actual: str) -> float:
-    """Multi-class Brier score (0 = perfect, 0.667 = uniform; PRD target <= 0.21 per outcome or standard 1X2).
-
-    Uses mean-squared error across 3 outcomes (range 0..0.667, typical good model ~0.18-0.20).
-    """
     yh = 1.0 if actual == "H" else 0.0
     yd = 1.0 if actual == "D" else 0.0
     ya = 1.0 if actual == "A" else 0.0

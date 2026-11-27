@@ -244,9 +244,13 @@ def run(only_lineups: bool = False) -> dict[str, int]:
         teams = [dict(r) for r in conn.execute("SELECT id, name, short_name FROM teams").fetchall()]
         # Re-tag existing untagged news too
         for art in articles:
+            # Allow both direct whitelisted URLs AND Google News RSS items already verified by <source url> whitelist
             ok, dom, label = is_whitelisted_url(art["url"])
             if not ok:
-                continue
+                dom_cand = art.get("domain") or ""
+                ok2, dom, label = is_whitelisted_url(f"https://{dom_cand}/") if dom_cand else (False, "", "")
+                if not ok2:
+                    continue
             tids = tag_article_teams(art, teams)
             comp_codes = [art["competition_code"]] if art.get("competition_code") else []
             conn.execute(

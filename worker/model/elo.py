@@ -1,4 +1,4 @@
-"""Dynamic Club Elo rating engine (zero external API dependency)."""
+"""Dynamic Club Elo rating engine with league priors and standings-calibrated fallback."""
 
 from __future__ import annotations
 
@@ -6,14 +6,14 @@ import math
 from typing import Any
 
 LEAGUE_BASE_ELO = {
-    "EPL": 1610.0,
-    "PD": 1585.0,
-    "BL1": 1565.0,
-    "SA": 1575.0,
-    "FL1": 1525.0,
-    "UCL": 1550.0,
-    "UEL": 1490.0,
-    "UECL": 1440.0,
+    "EPL": 1620.0,
+    "PD": 1590.0,
+    "BL1": 1570.0,
+    "SA": 1580.0,
+    "FL1": 1530.0,
+    "UCL": 1540.0,
+    "UEL": 1470.0,
+    "UECL": 1410.0,
 }
 
 
@@ -37,12 +37,43 @@ class EloEngine:
         self.ratings: dict[str, float] = {}
         self.team_league: dict[str, str] = {}
 
+    def has(self, team_key: str) -> bool:
+        return team_key in self.ratings
+
     def get(self, team_key: str, comp_code: str = "EPL") -> float:
         if team_key not in self.ratings:
             base = LEAGUE_BASE_ELO.get(comp_code, 1500.0)
             self.ratings[team_key] = base
             self.team_league[team_key] = comp_code
         return self.ratings[team_key]
+
+    def estimate_unknown_elo(
+        self,
+        comp_code: str,
+        rank: int | None = None,
+        total_teams: int | None = None,
+        ppg: float | None = None,
+        gd_per_game: float | None = None,
+    ) -> float:
+        """Estimate realistic Elo for clubs outside the 5 historical OpenFootball leagues (e.g. UCL/UEL/UECL or promoted clubs)."""
+        base = LEAGUE_BASE_ELO.get(comp_code, 1460.0)
+        # Non-top-5 clubs in European cups start slightly below league average unless standings prove otherwise
+        if comp_code in ("UCL", "UEL", "UECL"):
+            base -= 75.0
+        else:
+            # Newly promoted domestic league clubs average ~90 Elo below league mean
+            base -= 90.0
+
+        adj = 0.0
+        if ppg is not None:
+            # Neutral PPG ~1.35; strong 2.2 PPG -> +125 Elo; weak 0.4 PPG -> -140 Elo
+            adj += max(-180.0, min(180.0, (ppg - 1.35) * 145.0))
+        elif rank is not None and total_teams and total_teams > 1:
+            pct = 1.0 - (rank - 1) / (total_teams - 1)  # 1.0 = top, 0.0 = bottom
+            adj += (pct - 0.5) * 240.0
+        if gd_per_game is not None:
+            adj += max(-90.0, min(90.0, gd_per_game * 45.0))
+        return round(max(1220.0, min(1760.0, base + adj)), 1)
 
     def regress_between_seasons(self, comp_code: str, factor: float = 0.15) -> None:
         mean = LEAGUE_BASE_ELO.get(comp_code, 1500.0)
@@ -62,7 +93,6 @@ class EloEngine:
         return self.ratings[home_key], self.ratings[away_key]
 
     def fit_history(self, matches: list[dict[str, Any]]) -> dict[str, float]:
-        """Chronologically process historical matches and return final Elo ratings."""
         last_season_by_comp: dict[str, str] = {}
         for m in sorted(matches, key=lambda x: x["date"]):
             comp = m["competition_code"]
@@ -76,8 +106,8 @@ class EloEngine:
 
 
 def elo_to_lambda_shift(elo_home: float, elo_away: float) -> tuple[float, float]:
-    """Convert Elo gap into multiplicative expected-goal modifiers (clamped safely)."""
+    """Convert Elo gap into multiplicative expected-goal modifiers (wider range for mismatches like 1866 vs 1330)."""
     diff = elo_home - elo_away
-    # +200 Elo => ~+22% attack / -18% concede (symmetric in log-space)
-    shift = max(-0.42, min(0.42, diff / 900.0))
+    # +400 Elo gap -> exp(+0.53) = 1.70x attack, exp(-0.53) = 0.59x concede
+    shift = max(-0.62, min(0.62, diff / 750.0))
     return math.exp(shift), math.exp(-shift)

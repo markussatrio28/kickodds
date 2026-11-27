@@ -348,6 +348,7 @@ def sync_table_to_supabase(
     key = os.environ.get("SUPABASE_SERVICE_ROLE_KEY", "").strip()
     if not url or not key or not rows:
         return []
+    import time
     import httpx
 
     endpoint = f"{_supabase_rest_base(url)}/{table}"
@@ -361,16 +362,26 @@ def sync_table_to_supabase(
     headers = _supabase_headers(key, prefer=prefer)
     returned: list[dict[str, Any]] = []
 
-    with httpx.Client(timeout=30.0) as client:
-        for i in range(0, len(rows), batch_size):
-            chunk = rows[i : i + batch_size]
-            r = client.post(endpoint, headers=headers, json=chunk)
-            if r.status_code not in (200, 201, 204):
-                raise RuntimeError(f"Supabase upsert failed on '{table}' ({r.status_code}): {r.text[:300]}")
-            if return_rep and r.text:
-                data = r.json()
-                if isinstance(data, list):
-                    returned.extend(data)
+    for i in range(0, len(rows), batch_size):
+        chunk = rows[i : i + batch_size]
+        last_err: Exception | None = None
+        for attempt in range(3):
+            try:
+                with httpx.Client(timeout=30.0) as client:
+                    r = client.post(endpoint, headers=headers, json=chunk)
+                if r.status_code not in (200, 201, 204):
+                    raise RuntimeError(f"Supabase upsert failed on '{table}' ({r.status_code}): {r.text[:300]}")
+                if return_rep and r.text:
+                    data = r.json()
+                    if isinstance(data, list):
+                        returned.extend(data)
+                last_err = None
+                break
+            except (httpx.ConnectError, httpx.ReadTimeout, httpx.RemoteProtocolError) as exc:
+                last_err = exc
+                time.sleep(1.5 * (attempt + 1))
+        if last_err is not None:
+            raise last_err
     return returned
 
 
@@ -379,12 +390,20 @@ def _sb_delete(table: str, query: str) -> None:
     key = os.environ.get("SUPABASE_SERVICE_ROLE_KEY", "").strip()
     if not url or not key:
         return
+    import time
     import httpx
 
     headers = _supabase_headers(key, prefer="return=minimal")
-    r = httpx.delete(f"{_supabase_rest_base(url)}/{table}?{query}", headers=headers, timeout=30.0)
-    if r.status_code not in (200, 204):
-        raise RuntimeError(f"Supabase delete failed on '{table}' ({r.status_code}): {r.text[:300]}")
+    for attempt in range(3):
+        try:
+            r = httpx.delete(f"{_supabase_rest_base(url)}/{table}?{query}", headers=headers, timeout=30.0)
+            if r.status_code not in (200, 204):
+                raise RuntimeError(f"Supabase delete failed on '{table}' ({r.status_code}): {r.text[:300]}")
+            return
+        except (httpx.ConnectError, httpx.ReadTimeout, httpx.RemoteProtocolError):
+            if attempt == 2:
+                raise
+            time.sleep(1.5 * (attempt + 1))
 
 
 def _jparse(raw: Any, fallback: Any) -> Any:
