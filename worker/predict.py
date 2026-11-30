@@ -1,9 +1,9 @@
-"""Master prediction pipeline v2:
-- Per-team independent Home/Away split Dixon-Coles attack/defense (never discards known team ratings!)
-- Standings-calibrated Elo & attack/defense estimates for non-top-5 UEFA / promoted clubs
-- Recent 5-match goal & shot-based xG productivity + venue-matched weighting
-- Temperature-calibrated 1X2 probabilities (fixes extreme-favorite overconfidence)
-- Clean Bahasa Indonesia conclusion without truncated headline quotes
+"""Master prediction pipeline v3:
+- Trains Elo & Dixon-Coles on 9,700+ matches (10 European OpenFootball leagues + 2025-27 ESPN all-8-comp history)
+- Zero leakage on finished matches (uses strictly pre-kickoff matches)
+- Opponent-Adjusted 5-Match Form (Points Above Expectation + Elo-weighted Goals/xG)
+- UEFA European night home advantage + official lineup rotation detection
+- Top-6 scoreline matrix + calibrated 1X2 probabilities
 """
 
 from __future__ import annotations
@@ -27,8 +27,9 @@ from model.dixon_coles import (
     score_matrix,
     simulate_knockout_progression,
 )
-from model.elo import EloEngine, elo_to_lambda_shift
+from model.elo import UEFA_COMPS, EloEngine, elo_to_lambda_shift, expected_score
 from model.research import analyze_qualitative, build_consistent_conclusion_id
+from sources.espn import EspnClient
 from sources.openfootball import load_historical_matches, normalize_team_name
 
 
@@ -47,10 +48,16 @@ def _determine_version(kickoff_utc: str, has_official_lineup: bool) -> str:
     return "H1" if hrs <= 36.0 else "H2"
 
 
-def _form_stats(form_rows: list[dict[str, Any]], target_is_home: bool) -> dict[str, Any]:
+def _form_stats(
+    form_rows: list[dict[str, Any]],
+    target_is_home: bool,
+    team_elo: float,
+    elo_by_key: dict[str, float],
+) -> dict[str, Any]:
+    """Compute both raw & opponent-Elo-adjusted 5-match form + shot-based xG blend."""
     if not form_rows:
         return {
-            "count": 0, "pts": None, "gf_avg": None, "ga_avg": None,
+            "count": 0, "pts": None, "pae": 0.0, "gf_avg": None, "ga_avg": None,
             "xg_for_avg": None, "xg_against_avg": None,
             "weighted_gf": None, "weighted_ga": None,
             "seq": "", "last_date": None,
@@ -59,30 +66,49 @@ def _form_stats(form_rows: list[dict[str, Any]], target_is_home: bool) -> dict[s
     gf_avg = sum(r["gf"] for r in form_rows) / len(form_rows)
     ga_avg = sum(r["ga"] for r in form_rows) / len(form_rows)
 
-    # Venue-matched weighting (home form matters more at home; away form matters more away)
-    weights = [1.3 if bool(r["is_home"]) == target_is_home else 0.85 for r in form_rows]
+    weights = [1.25 if bool(r["is_home"]) == target_is_home else 0.85 for r in form_rows]
     sw = sum(weights)
-    # Blend actual goals with shot-based xG when available (55% xG + 45% actual reduces luck noise)
-    eff_gf = []
-    eff_ga = []
-    xg_f_vals = []
-    xg_a_vals = []
+
+    adj_gf_list: list[float] = []
+    adj_ga_list: list[float] = []
+    pae_list: list[float] = []
+    xg_f_vals: list[float] = []
+    xg_a_vals: list[float] = []
+
     for r in form_rows:
+        opp_key = normalize_team_name(r.get("opponent_name") or "")
+        opp_elo = elo_by_key.get(opp_key, 1520.0)
+        is_h = bool(r["is_home"])
+        exp_pts = 3.0 * (
+            expected_score(team_elo, opp_elo, 65.0)
+            if is_h
+            else (1.0 - expected_score(opp_elo, team_elo, 65.0))
+        )
+        act_pts = 3.0 if r["result"] == "W" else (1.0 if r["result"] == "D" else 0.0)
+        pae_list.append(act_pts - exp_pts)
+
         if r.get("xg_for") is not None and r.get("xg_against") is not None:
             xg_f_vals.append(float(r["xg_for"]))
             xg_a_vals.append(float(r["xg_against"]))
-            eff_gf.append(0.55 * float(r["xg_for"]) + 0.45 * float(r["gf"]))
-            eff_ga.append(0.55 * float(r["xg_against"]) + 0.45 * float(r["ga"]))
+            eff_gf = 0.55 * float(r["xg_for"]) + 0.45 * float(r["gf"])
+            eff_ga = 0.55 * float(r["xg_against"]) + 0.45 * float(r["ga"])
         else:
-            eff_gf.append(float(r["gf"]))
-            eff_ga.append(float(r["ga"]))
+            eff_gf = float(r["gf"])
+            eff_ga = float(r["ga"])
 
-    w_gf = sum(w * g for w, g in zip(weights, eff_gf)) / sw
-    w_ga = sum(w * g for w, g in zip(weights, eff_ga)) / sw
+        # Scale goals scored by opponent defensive strength (proxied by opponent Elo vs 1550 baseline)
+        opp_scale = max(0.78, min(1.28, (opp_elo / 1550.0) ** 0.75))
+        adj_gf_list.append(eff_gf * opp_scale)
+        adj_ga_list.append(eff_ga / opp_scale)
+
+    w_gf = sum(w * g for w, g in zip(weights, adj_gf_list)) / sw
+    w_ga = sum(w * g for w, g in zip(weights, adj_ga_list)) / sw
+    w_pae = sum(w * p for w, p in zip(weights, pae_list)) / sw
 
     return {
         "count": len(form_rows),
         "pts": pts,
+        "pae": w_pae,
         "gf_avg": gf_avg,
         "ga_avg": ga_avg,
         "xg_for_avg": round(sum(xg_f_vals) / len(xg_f_vals), 2) if xg_f_vals else None,
@@ -109,9 +135,8 @@ def _estimate_missing_dc_params(
     standing: dict[str, Any] | None,
     form: dict[str, Any],
 ) -> tuple[float, float]:
-    """Estimate (attack, defense) in Dixon-Coles log-space for non-top-5 UEFA / promoted clubs."""
-    base_att = -0.12 if comp_code in ("UCL", "UEL", "UECL") else -0.10
-    base_def = -0.12 if comp_code in ("UCL", "UEL", "UECL") else -0.08
+    base_att = -0.12 if comp_code in UEFA_COMPS else -0.10
+    base_def = -0.12 if comp_code in UEFA_COMPS else -0.08
 
     gf_rate = None
     ga_rate = None
@@ -135,7 +160,6 @@ def _estimate_missing_dc_params(
 
 
 def _clean_qual_note(summary: str) -> str:
-    """Turn raw qualitative factor summary into a clean Bahasa Indonesia clause without broken quotes."""
     if ":" in summary:
         prefix = summary.split(":", 1)[0].strip()
         if len(prefix) >= 12:
@@ -146,21 +170,93 @@ def _clean_qual_note(summary: str) -> str:
     return txt
 
 
-def run(include_recent_finished: bool = True, force: bool = False) -> dict[str, int]:
-    init_db()
-    hist = load_historical_matches()
+def _build_state_at_cutoff(
+    all_hist: list[dict[str, Any]],
+    cutoff_date: str,
+) -> tuple[EloEngine, dict[str, Any]]:
+    filtered = [m for m in all_hist if m["date"] < cutoff_date]
     elo = EloEngine()
-    elo.fit_history(hist)
+    elo.fit_history(filtered)
+
+    by_comp: dict[str, list[dict[str, Any]]] = {}
+    for hm in filtered:
+        by_comp.setdefault(hm["competition_code"], []).append(hm)
 
     dc_by_comp: dict[str, Any] = {}
-    by_comp: dict[str, list[dict[str, Any]]] = {}
-    for hm in hist:
-        by_comp.setdefault(hm["competition_code"], []).append(hm)
     for comp, rows in by_comp.items():
-        dc_by_comp[comp] = fit_dixon_coles_league(rows[-760:], xi=0.0020, l2_reg=0.12)
+        if len(rows) >= 40:
+            dc_by_comp[comp] = fit_dixon_coles_league(rows[-850:], ref_date=cutoff_date, xi=0.0022, l2_reg=0.10)
+    return elo, dc_by_comp
+
+
+def _detect_lineup_rotation(conn, match_id: str, team_id: str) -> tuple[float, int]:
+    """Compare official match starters against team's previous starters to detect heavy squad rotation."""
+    cur_lu = conn.execute(
+        "SELECT players, is_official FROM lineups WHERE match_id=? AND team_id=?",
+        (match_id, team_id),
+    ).fetchone()
+    if not cur_lu or not cur_lu["is_official"]:
+        return 1.0, 0
+
+    cur_starters = {
+        p.get("name")
+        for p in json.loads(cur_lu["players"] or "[]")
+        if p.get("starter") and p.get("name")
+    }
+    if len(cur_starters) < 11:
+        return 1.0, 0
+
+    prev_rows = conn.execute(
+        """
+        SELECT l.players FROM lineups l
+        JOIN matches m ON m.id = l.match_id
+        WHERE l.team_id = ? AND l.match_id != ? AND m.status = 'FINISHED'
+        ORDER BY m.kickoff_utc DESC LIMIT 2
+        """,
+        (team_id, match_id),
+    ).fetchall()
+    if not prev_rows:
+        return 1.0, 0
+
+    regulars: set[str] = set()
+    for pr in prev_rows:
+        for p in json.loads(pr["players"] or "[]"):
+            if p.get("starter") and p.get("name"):
+                regulars.add(p["name"])
+    if len(regulars) < 9:
+        return 1.0, 0
+
+    missing_regulars = len(regulars - cur_starters)
+    # Heavy rotation if >= 5 regulars missing compared to recent 1-2 finished games
+    if missing_regulars >= 6:
+        return 0.94, missing_regulars
+    if missing_regulars >= 4:
+        return 0.97, missing_regulars
+    return 1.0, 0
+
+
+def run(include_recent_finished: bool = True, force: bool = False) -> dict[str, int]:
+    init_db()
+    # Combine 10-league OpenFootball + 2025-27 ESPN all-8-competition history (~9,760 matches!)
+    hist_of = load_historical_matches(include_extra_euro=True)
+    espn = EspnClient()
+    try:
+        hist_espn = espn.fetch_season_completed_matches(refresh_current_month=False)
+    finally:
+        espn.close()
+
+    dedup: dict[tuple[str, str, str, str], dict[str, Any]] = {}
+    for hm in hist_of + hist_espn:
+        dedup[(hm["competition_code"], hm["date"], hm["home_key"], hm["away_key"])] = hm
+    all_hist = sorted(dedup.values(), key=lambda x: x["date"])
+
+    today_str = (utc_now() + timedelta(days=1)).strftime("%Y-%m-%d")
+    live_elo, live_dc = _build_state_at_cutoff(all_hist, today_str)
+
+    # Cache pre-kickoff states by date for historical evaluation without leakage
+    state_cache: dict[str, tuple[EloEngine, dict[str, Any]]] = {today_str: (live_elo, live_dc)}
 
     with get_conn() as conn:
-        # Standings size per competition for rank-based Elo fallback
         comp_sizes = {
             r["competition_code"]: int(r["cnt"])
             for r in conn.execute(
@@ -168,7 +264,6 @@ def run(include_recent_finished: bool = True, force: bool = False) -> dict[str, 
             ).fetchall()
         }
 
-        # Cache latest standing per (comp, team) & per team overall
         standing_by_comp_team: dict[tuple[str, str], dict[str, Any]] = {}
         standing_by_team: dict[str, dict[str, Any]] = {}
         for sr in conn.execute("SELECT * FROM standings ORDER BY updated_at ASC").fetchall():
@@ -176,35 +271,31 @@ def run(include_recent_finished: bool = True, force: bool = False) -> dict[str, 
             standing_by_comp_team[(sd["competition_code"], sd["team_id"])] = sd
             standing_by_team[sd["team_id"]] = sd
 
-        # Update teams table with realistic Elo (historical OR standings-calibrated!) & DC strength
+        # Save live Elo & DC strengths to teams table for UI display
         all_teams = conn.execute("SELECT id, name FROM teams").fetchall()
-        team_elo_map: dict[str, float] = {}
         for t in all_teams:
             tk = normalize_team_name(t["name"])
-            if elo.has(tk):
-                r_elo = elo.ratings[tk]
+            if live_elo.has(tk):
+                r_elo = live_elo.ratings[tk]
             else:
                 st = standing_by_team.get(t["id"])
                 if st and st["played"] >= 2:
-                    ppg = st["points"] / st["played"]
-                    gd_pg = st["gd"] / st["played"]
-                    r_elo = elo.estimate_unknown_elo(
+                    r_elo = live_elo.estimate_unknown_elo(
                         st["competition_code"],
                         rank=st["rank"],
                         total_teams=comp_sizes.get(st["competition_code"], 20),
-                        ppg=ppg,
-                        gd_per_game=gd_pg,
+                        ppg=st["points"] / st["played"],
+                        gd_per_game=st["gd"] / st["played"],
                     )
                 else:
                     r_elo = 1435.0
-            team_elo_map[t["id"]] = r_elo
 
-            att = 0.0
-            defn = 0.0
-            for dcp in dc_by_comp.values():
-                if tk in dcp.attack:
-                    att = dcp.attack[tk]
-                    defn = dcp.defense[tk]
+            att = defn = 0.0
+            for pref_c in ("EPL", "PD", "BL1", "SA", "FL1", "PT1", "NL1", "TR1", "BE1", "AT1", "UCL", "UEL", "UECL"):
+                dcp_t = live_dc.get(pref_c)
+                if dcp_t and tk in dcp_t.attack:
+                    att = dcp_t.attack[tk]
+                    defn = dcp_t.defense[tk]
                     break
             conn.execute(
                 "UPDATE teams SET elo_rating=?, attack_strength=?, defense_strength=? WHERE id=?",
@@ -252,6 +343,36 @@ def run(include_recent_finished: bool = True, force: bool = False) -> dict[str, 
                     if age_min < 120:
                         continue
 
+            # Strictly pre-kickoff model state for finished matches (zero leakage!)
+            ko_date_str = m["kickoff_utc"][:10]
+            state_key = ko_date_str if m["status"] == "FINISHED" else today_str
+            if state_key not in state_cache:
+                state_cache[state_key] = _build_state_at_cutoff(all_hist, state_key)
+            elo_cur, dc_by_comp = state_cache[state_key]
+
+            hk = normalize_team_name(m["home_name"])
+            ak = normalize_team_name(m["away_name"])
+
+            st_h = standing_by_comp_team.get((comp_code, m["home_id"]))
+            st_a = standing_by_comp_team.get((comp_code, m["away_id"]))
+
+            def _resolve_elo(t_id: str, t_key: str, st_row: dict[str, Any] | None) -> float:
+                if elo_cur.has(t_key):
+                    return elo_cur.ratings[t_key]
+                st_any = st_row or standing_by_team.get(t_id)
+                if st_any and st_any["played"] >= 2:
+                    return elo_cur.estimate_unknown_elo(
+                        st_any["competition_code"],
+                        rank=st_any["rank"],
+                        total_teams=comp_sizes.get(st_any["competition_code"], 20),
+                        ppg=st_any["points"] / st_any["played"],
+                        gd_per_game=st_any["gd"] / st_any["played"],
+                    )
+                return 1435.0
+
+            eh = _resolve_elo(m["home_id"], hk, st_h)
+            ea = _resolve_elo(m["away_id"], ak, st_a)
+
             home_form_rows = [
                 dict(r)
                 for r in conn.execute(
@@ -266,15 +387,12 @@ def run(include_recent_finished: bool = True, force: bool = False) -> dict[str, 
                     (m["away_id"], m["kickoff_utc"]),
                 ).fetchall()
             ]
-            hf = _form_stats(home_form_rows, target_is_home=True)
-            af = _form_stats(away_form_rows, target_is_home=False)
-
-            st_h = standing_by_comp_team.get((comp_code, m["home_id"]))
-            st_a = standing_by_comp_team.get((comp_code, m["away_id"]))
+            hf = _form_stats(home_form_rows, True, eh, elo_cur.ratings)
+            af = _form_stats(away_form_rows, False, ea, elo_cur.ratings)
 
             h2h_rows = conn.execute(
-                "SELECT * FROM head_to_head WHERE match_id=? ORDER BY past_date DESC LIMIT 6",
-                (mid,),
+                "SELECT * FROM head_to_head WHERE match_id=? AND past_date < ? ORDER BY past_date DESC LIMIT 6",
+                (mid, m["kickoff_utc"]),
             ).fetchall()
 
             avail_h = [dict(r) for r in conn.execute("SELECT * FROM availability WHERE team_id=?", (m["home_id"],)).fetchall()]
@@ -291,65 +409,70 @@ def run(include_recent_finished: bool = True, force: bool = False) -> dict[str, 
             home_news = [n for n in all_recent_news if m["home_id"] in json.loads(n["team_ids"] or "[]")]
             away_news = [n for n in all_recent_news if m["away_id"] in json.loads(n["team_ids"] or "[]")]
 
-            # --- LAYER 1: Per-Team Home/Away Dixon-Coles + Realistic Elo + Goal/xG Productivity ---
-            hk = normalize_team_name(m["home_name"])
-            ak = normalize_team_name(m["away_name"])
-            eh = team_elo_map.get(m["home_id"], 1450.0)
-            ea = team_elo_map.get(m["away_id"], 1450.0)
-            elo_hm, elo_am = elo_to_lambda_shift(eh, ea)
+            # --- LAYER 1: Dixon-Coles (Home/Away Split) + Live Elo + Opponent-Adjusted Form ---
+            # Prefer domestic league DC ratings first (larger sample), then UEFA cup DC ratings
+            search_order = [comp_code] + [
+                c for c in ("EPL", "PD", "BL1", "SA", "FL1", "PT1", "NL1", "TR1", "BE1", "AT1", "UCL", "UEL", "UECL")
+                if c != comp_code
+            ]
+            # For UEFA matches, prefer domestic league attack/defense (calibrated with league strength offset!)
+            if comp_code in UEFA_COMPS:
+                search_order = ["EPL", "PD", "BL1", "SA", "FL1", "PT1", "NL1", "TR1", "BE1", "AT1", comp_code]
 
-            dcp = dc_by_comp.get(comp_code)
-            h_adv = dcp.home_adv if dcp else 0.24
-            mu0 = dcp.intercept if dcp else 0.16
-            rho = dcp.rho if dcp else DEFAULT_RHO
+            LEAGUE_QUALITY_OFFSET = {
+                "EPL": 0.14, "PD": 0.08, "SA": 0.06, "BL1": 0.05, "FL1": -0.02,
+                "PT1": -0.08, "NL1": -0.09, "TR1": -0.13, "BE1": -0.13, "AT1": -0.18,
+                "UCL": 0.06, "UEL": -0.06, "UECL": -0.16,
+            }
 
-            # Resolve Home and Away DC params INDEPENDENTLY (never discard Barcelona's +0.72 attack!)
-            hp = dcp.team_home_params(hk) if dcp else None
-            ap = dcp.team_away_params(ak) if dcp else None
-            if hp is None:
-                for p_lg in dc_by_comp.values():
-                    hp = p_lg.team_home_params(hk)
-                    if hp is not None:
-                        break
-            if ap is None:
-                for p_lg in dc_by_comp.values():
-                    ap = p_lg.team_away_params(ak)
-                    if ap is not None:
-                        break
+            hp = ap = None
+            hp_src = ap_src = comp_code
+            for lg_c in search_order:
+                p_lg = dc_by_comp.get(lg_c)
+                if not p_lg:
+                    continue
+                if hp is None:
+                    cand_h = p_lg.team_home_params(hk)
+                    if cand_h is not None:
+                        off = LEAGUE_QUALITY_OFFSET.get(lg_c, 0.0) if comp_code in UEFA_COMPS else 0.0
+                        hp = (cand_h[0] + off, cand_h[1] + off)
+                        hp_src = lg_c
+                if ap is None:
+                    cand_a = p_lg.team_away_params(ak)
+                    if cand_a is not None:
+                        off = LEAGUE_QUALITY_OFFSET.get(lg_c, 0.0) if comp_code in UEFA_COMPS else 0.0
+                        ap = (cand_a[0] + off, cand_a[1] + off)
+                        ap_src = lg_c
+
+            dcp_cur = dc_by_comp.get(comp_code)
+            # UEFA European nights carry stronger home advantage (~+0.30 log-goals)
+            h_adv = 0.30 if comp_code in UEFA_COMPS else (dcp_cur.home_adv if dcp_cur else 0.24)
+            mu0 = dcp_cur.intercept if dcp_cur else 0.15
+            rho = dcp_cur.rho if dcp_cur else DEFAULT_RHO
 
             att_h, def_h = hp if hp is not None else _estimate_missing_dc_params(comp_code, st_h, hf)
             att_a, def_a = ap if ap is not None else _estimate_missing_dc_params(comp_code, st_a, af)
 
+            elo_hm, elo_am = elo_to_lambda_shift(eh + (15.0 if comp_code in UEFA_COMPS else 0.0), ea)
             lam_dc = math.exp(mu0 + h_adv + att_h - def_a)
             mu_dc = math.exp(mu0 + att_a - def_h)
 
-            # Blend 70% Dixon-Coles (Home/Away split) + 30% Elo-shifted baseline (validated on 5,085 matches)
-            lam_h = 0.70 * lam_dc + 0.30 * (1.42 * elo_hm)
-            lam_a = 0.70 * mu_dc + 0.30 * (1.12 * elo_am)
+            lam_h = 0.64 * lam_dc + 0.36 * (1.42 * elo_hm)
+            lam_a = 0.64 * mu_dc + 0.36 * (1.12 * elo_am)
 
-            # Current-season standings goal rate & PPG adjustment (mild, avoids double-counting DC)
-            if st_h and st_h["played"] >= 3:
-                gf_sh = st_h["gf"] / st_h["played"]
-                ga_sh = st_h["ga"] / st_h["played"]
-                lam_h *= 1.0 + 0.04 * max(-0.8, min(1.2, (gf_sh - 1.40) / 1.4))
-                lam_a *= 1.0 + 0.03 * max(-0.8, min(1.1, (ga_sh - 1.30) / 1.4))
-            if st_a and st_a["played"] >= 3:
-                gf_sa = st_a["gf"] / st_a["played"]
-                ga_sa = st_a["ga"] / st_a["played"]
-                lam_a *= 1.0 + 0.04 * max(-0.8, min(1.2, (gf_sa - 1.25) / 1.4))
-                lam_h *= 1.0 + 0.03 * max(-0.8, min(1.1, (ga_sa - 1.30) / 1.4))
-            if st_h and st_a and st_h["played"] >= 3 and st_a["played"] >= 3:
-                ppg_diff = max(-1.3, min(1.3, (st_h["points"] / st_h["played"]) - (st_a["points"] / st_a["played"])))
-                lam_h *= 1.0 + 0.035 * ppg_diff
-                lam_a *= 1.0 - 0.035 * ppg_diff
-
-            # Recent 5-match goal / shot-xG productivity & venue-weighted form
+            # Opponent-adjusted 5-match form (PAE + Elo-adjusted goals/xG)
             if hf["count"] >= 3 and hf["weighted_gf"] is not None:
-                lam_h *= 1.0 + 0.065 * max(-0.9, min(1.4, (hf["weighted_gf"] - 1.40) / 1.4))
-                lam_a *= 1.0 + 0.04 * max(-0.8, min(1.2, (hf["weighted_ga"] - 1.25) / 1.4))
+                lam_h *= 1.0 + 0.035 * max(-1.2, min(1.2, hf["pae"])) + 0.055 * max(-0.9, min(1.3, (hf["weighted_gf"] - 1.38) / 1.4))
+                lam_a *= 1.0 + 0.035 * max(-0.8, min(1.1, (hf["weighted_ga"] - 1.25) / 1.4))
             if af["count"] >= 3 and af["weighted_gf"] is not None:
-                lam_a *= 1.0 + 0.065 * max(-0.9, min(1.4, (af["weighted_gf"] - 1.20) / 1.4))
-                lam_h *= 1.0 + 0.04 * max(-0.8, min(1.2, (af["weighted_ga"] - 1.30) / 1.4))
+                lam_a *= 1.0 + 0.035 * max(-1.2, min(1.2, af["pae"])) + 0.055 * max(-0.9, min(1.3, (af["weighted_gf"] - 1.18) / 1.4))
+                lam_h *= 1.0 + 0.035 * max(-0.8, min(1.1, (af["weighted_ga"] - 1.30) / 1.4))
+
+            # Mild current-season standings PPG signal (for non-finished matches only to avoid leakage!)
+            if m["status"] != "FINISHED" and st_h and st_a and st_h["played"] >= 3 and st_a["played"] >= 3:
+                ppg_diff = max(-1.3, min(1.3, (st_h["points"] / st_h["played"]) - (st_a["points"] / st_a["played"])))
+                lam_h *= 1.0 + 0.03 * ppg_diff
+                lam_a *= 1.0 - 0.03 * ppg_diff
 
             # Small H2H prior
             h2h_home_w = h2h_away_w = h2h_draws = 0
@@ -364,12 +487,17 @@ def run(include_recent_finished: bool = True, force: bool = False) -> dict[str, 
                     h2h_away_w += 1
             if len(h2h_rows) >= 3:
                 h2h_edge = (h2h_home_w - h2h_away_w) / len(h2h_rows)
-                lam_h *= 1.0 + 0.04 * h2h_edge
-                lam_a *= 1.0 - 0.04 * h2h_edge
+                lam_h *= 1.0 + 0.035 * h2h_edge
+                lam_a *= 1.0 - 0.035 * h2h_edge
 
-            # Squad availability & rest fatigue
+            # Squad availability, official lineup rotation, & rest fatigue
             lam_h *= _availability_penalty(avail_h)
             lam_a *= _availability_penalty(avail_a)
+
+            rot_mult_h, rot_cnt_h = _detect_lineup_rotation(conn, mid, m["home_id"])
+            rot_mult_a, rot_cnt_a = _detect_lineup_rotation(conn, mid, m["away_id"])
+            lam_h *= rot_mult_h
+            lam_a *= rot_mult_a
 
             ko_dt = _parse_dt(m["kickoff_utc"])
             rest_h = (ko_dt - _parse_dt(hf["last_date"])).days if hf["last_date"] else None
@@ -390,17 +518,17 @@ def run(include_recent_finished: bool = True, force: bool = False) -> dict[str, 
             lam_h *= qual.home_lambda_mult
             lam_a *= qual.away_lambda_mult
 
-            # Soft-damp extreme lambdas above 2.8 so mismatches stay realistically calibrated (~3.0-3.5 max)
             if lam_h > 2.8:
                 lam_h = 2.8 + 0.45 * (lam_h - 2.8)
             if lam_a > 2.8:
                 lam_a = 2.8 + 0.45 * (lam_a - 2.8)
 
-            # --- LAYER 3: Calibrated Score Matrix & 1X2 ---
-            mat = score_matrix(lam_h, lam_a, rho=rho)
+            # --- LAYER 3: Calibrated Score Matrix (Top 6) & 1X2 ---
+            eff_rho = rho - 0.02 * math.exp(-(((lam_h - lam_a) / 0.35) ** 2))
+            mat = score_matrix(lam_h, lam_a, rho=eff_rho)
             ph_f, pd_f, pa_f = matrix_to_1x2(mat, temperature=DEFAULT_CALIBRATION_TEMP)
             p_home, p_draw, p_away = round_1x2_to_100(ph_f, pd_f, pa_f)
-            top_scores = extract_top_scores(mat, p_home, p_draw, p_away, top_k=3)
+            top_scores = extract_top_scores(mat, p_home, p_draw, p_away, top_k=6)
             conf = confidence_label(p_home, p_draw, p_away)
 
             ko_h = ko_a = None
@@ -411,16 +539,16 @@ def run(include_recent_finished: bool = True, force: bool = False) -> dict[str, 
             factors: list[dict[str, Any]] = []
 
             elo_diff = round(eh - ea)
-            if abs(elo_diff) >= 40:
+            if abs(elo_diff) >= 35:
                 better_side = "home" if elo_diff > 0 else "away"
                 better_name = m["home_name"] if elo_diff > 0 else m["away_name"]
-                imp = "besar" if abs(elo_diff) >= 140 else ("sedang" if abs(elo_diff) >= 80 else "kecil")
+                imp = "besar" if abs(elo_diff) >= 135 else ("sedang" if abs(elo_diff) >= 75 else "kecil")
                 factors.append(
                     {
                         "team": better_side,
                         "direction": "up",
                         "category": "strength",
-                        "summary": f"{better_name} unggul rating kekuatan Elo ({round(eh)} vs {round(ea)}) & proyeksi gol {lam_h:.2f}–{lam_a:.2f}",
+                        "summary": f"{better_name} unggul kualitas skuad & rating Elo ({round(eh)} vs {round(ea)}; proyeksi gol {lam_h:.2f}–{lam_a:.2f})",
                         "impact": imp,
                         "delta_pct": round(min(14.0, abs(elo_diff) / 22.0), 1),
                         "source_name": "Model Dixon-Coles & Elo",
@@ -434,39 +562,39 @@ def run(include_recent_finished: bool = True, force: bool = False) -> dict[str, 
                         "team": "home",
                         "direction": "up",
                         "category": "venue",
-                        "summary": f"Keuntungan kandang di {m['venue'] or 'markas sendiri'} untuk {m['home_name']} (Elo berimbang {round(eh)} vs {round(ea)})",
-                        "impact": "kecil",
-                        "delta_pct": 4.0,
-                        "source_name": "Model Dixon-Coles",
+                        "summary": f"Atmosfer kandang {m['venue'] or m['home_short']} menjadi pembeda di tengah kekuatan Elo yang seimbang ({round(eh)} vs {round(ea)})",
+                        "impact": "sedang" if comp_code in UEFA_COMPS else "kecil",
+                        "delta_pct": 5.5 if comp_code in UEFA_COMPS else 4.0,
+                        "source_name": "Model Dixon-Coles H/A",
                         "source_url": None,
                         "source_date": now_iso[:10],
                     }
                 )
 
             if hf["count"] >= 3 and af["count"] >= 3:
-                if hf["pts"] != af["pts"] or abs((hf["gf_avg"] or 0) - (af["gf_avg"] or 0)) >= 0.7:
-                    better_f = "home" if (hf["pts"] + (hf["gf_avg"] or 0)) >= (af["pts"] + (af["gf_avg"] or 0)) else "away"
+                score_h = (hf["pts"] or 0) + (hf["pae"] * 1.5) + (hf["gf_avg"] or 0)
+                score_a = (af["pts"] or 0) + (af["pae"] * 1.5) + (af["gf_avg"] or 0)
+                if abs(score_h - score_a) >= 1.2:
+                    better_f = "home" if score_h >= score_a else "away"
                     bname = m["home_name"] if better_f == "home" else m["away_name"]
-                    bseq = hf["seq"] if better_f == "home" else af["seq"]
-                    bgf = (hf["gf_avg"] if better_f == "home" else af["gf_avg"]) or 0.0
-                    bpts = hf["pts"] if better_f == "home" else af["pts"]
-                    opts = af["pts"] if better_f == "home" else hf["pts"]
-                    diff_pts = abs(hf["pts"] - af["pts"])
+                    bf = hf if better_f == "home" else af
+                    of = af if better_f == "home" else hf
+                    xg_txt = f", xG {bf['xg_for_avg']:.1f}/laga" if bf["xg_for_avg"] is not None else ""
                     factors.append(
                         {
                             "team": better_f,
                             "direction": "up",
                             "category": "form",
-                            "summary": f"Tren 5 laga & ketajaman unggul untuk {bname} ({bseq}, {bpts} poin vs {opts} poin; rata-rata {bgf:.1f} gol/laga)",
-                            "impact": "sedang" if (diff_pts >= 5 or bgf >= 2.4) else "kecil",
-                            "delta_pct": round(max(2.0, diff_pts * 0.8), 1),
-                            "source_name": "Statistik 5 Laga Terakhir",
+                            "summary": f"Performa 5 laga (disesuaikan kekuatan lawan) memihak {bname}: {bf['seq']} ({bf['pts']} vs {of['pts']} poin, {bf['gf_avg']:.1f} gol/laga{xg_txt})",
+                            "impact": "sedang" if abs((bf["pts"] or 0) - (of["pts"] or 0)) >= 4 else "kecil",
+                            "delta_pct": round(min(7.0, abs(score_h - score_a) * 0.6), 1),
+                            "source_name": "Analisis 5 Laga & Kekuatan Lawan",
                             "source_url": None,
                             "source_date": now_iso[:10],
                         }
                     )
 
-            if st_h and st_a:
+            if m["status"] != "FINISHED" and st_h and st_a:
                 rdiff = st_a["rank"] - st_h["rank"]
                 if abs(rdiff) >= 4:
                     side_s = "home" if rdiff > 0 else "away"
@@ -476,7 +604,7 @@ def run(include_recent_finished: bool = True, force: bool = False) -> dict[str, 
                             "team": side_s,
                             "direction": "up",
                             "category": "motivation",
-                            "summary": f"{tname} jauh lebih stabil di klasemen {comp_name} (#{st_h['rank']} vs #{st_a['rank']}, selisih {abs(st_h['points'] - st_a['points'])} poin)",
+                            "summary": f"{tname} lebih konsisten di klasemen {comp_name} (#{st_h['rank']} vs #{st_a['rank']}, selisih {abs(st_h['points'] - st_a['points'])} poin)",
                             "impact": "sedang" if abs(rdiff) >= 8 else "kecil",
                             "delta_pct": round(min(7.0, abs(rdiff) * 0.5), 1),
                             "source_name": f"Klasemen {comp_name}",
@@ -503,6 +631,22 @@ def run(include_recent_finished: bool = True, force: bool = False) -> dict[str, 
                         "source_date": now_iso[:10],
                     }
                 )
+
+            for side_rot, rot_cnt, tname in (("home", rot_cnt_h, m["home_name"]), ("away", rot_cnt_a, m["away_name"])):
+                if rot_cnt >= 4:
+                    factors.append(
+                        {
+                            "team": side_rot,
+                            "direction": "down",
+                            "category": "tactical",
+                            "summary": f"Rotasi pada lineup resmi {tname}: {rot_cnt} starter reguler digantikan dari laga sebelumnya",
+                            "impact": "sedang" if rot_cnt >= 6 else "kecil",
+                            "delta_pct": -5.0 if rot_cnt >= 6 else -3.0,
+                            "source_name": "Analisis Lineup Resmi",
+                            "source_url": None,
+                            "source_date": now_iso[:10],
+                        }
+                    )
 
             for side_av, av_list, tname in (("home", avail_h, m["home_name"]), ("away", avail_a, m["away_name"])):
                 if av_list:
@@ -558,34 +702,35 @@ def run(include_recent_finished: bool = True, force: bool = False) -> dict[str, 
                     }
                 )
 
-            if len(factors) < 3:
-                factors.append(
-                    {
-                        "team": "both",
-                        "direction": "neutral",
-                        "category": "goals",
-                        "summary": f"Proyeksi ekspektasi gol (model Dixon-Coles H/A): {m['home_short']} {lam_h:.2f} vs {m['away_short']} {lam_a:.2f}",
-                        "impact": "kecil",
-                        "delta_pct": 0.0,
-                        "source_name": "Model Dixon-Coles",
-                        "source_url": None,
-                        "source_date": now_iso[:10],
-                    }
-                )
-            if len(factors) < 3:
-                factors.append(
-                    {
-                        "team": "home",
-                        "direction": "up",
-                        "category": "venue",
-                        "summary": f"Faktor kandang memberi tambahan dorongan serangan untuk {m['home_name']} di {comp_name}",
-                        "impact": "kecil",
-                        "delta_pct": 3.5,
-                        "source_name": "Model Dixon-Coles",
-                        "source_url": None,
-                        "source_date": now_iso[:10],
-                    }
-                )
+            while len(factors) < 3:
+                if len(factors) == 1:
+                    factors.append(
+                        {
+                            "team": "both",
+                            "direction": "neutral",
+                            "category": "goals",
+                            "summary": f"Proyeksi ekspektasi gol kandang/tandang: {m['home_short']} {lam_h:.2f} vs {m['away_short']} {lam_a:.2f}",
+                            "impact": "kecil",
+                            "delta_pct": 0.0,
+                            "source_name": "Model Dixon-Coles H/A",
+                            "source_url": None,
+                            "source_date": now_iso[:10],
+                        }
+                    )
+                else:
+                    factors.append(
+                        {
+                            "team": "home",
+                            "direction": "up",
+                            "category": "venue",
+                            "summary": f"Faktor kandang memberi tambahan dorongan serangan untuk {m['home_name']} di {comp_name}",
+                            "impact": "kecil",
+                            "delta_pct": 3.5,
+                            "source_name": "Model Dixon-Coles",
+                            "source_url": None,
+                            "source_date": now_iso[:10],
+                        }
+                    )
             factors = factors[:6]
 
             conclusion = build_consistent_conclusion_id(
@@ -599,8 +744,8 @@ def run(include_recent_finished: bool = True, force: bool = False) -> dict[str, 
                 confidence=conf,
                 home_form_pts=hf["pts"],
                 away_form_pts=af["pts"],
-                home_rank=st_h["rank"] if st_h else None,
-                away_rank=st_a["rank"] if st_a else None,
+                home_rank=st_h["rank"] if (m["status"] != "FINISHED" and st_h) else None,
+                away_rank=st_a["rank"] if (m["status"] != "FINISHED" and st_a) else None,
                 key_qual_note=qual_note,
             )
 

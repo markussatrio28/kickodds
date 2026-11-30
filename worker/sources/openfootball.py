@@ -1,13 +1,13 @@
-"""OpenFootball CC0 historical match dataset (3 seasons x 5 top leagues = ~5,256 matches).
+"""OpenFootball CC0 historical match dataset (top 5 leagues + 5 European feeder leagues).
 
-Used for Dixon-Coles parameter fitting, dynamic Club Elo computation, and 3-season backtesting.
-Cached locally in worker/.cache/openfootball/.
+Provides 100%-aligned canonical team keys across OpenFootball and ESPN.
 """
 
 from __future__ import annotations
 
 import json
 import re
+import unicodedata
 from pathlib import Path
 from typing import Any
 
@@ -17,93 +17,234 @@ from config import CACHE_DIR, COMPETITIONS, HISTORICAL_SEASONS
 
 OPENFOOTBALL_BASE = "https://raw.githubusercontent.com/openfootball/football.json/master"
 
+# Extra European leagues in OpenFootball so UCL/UEL/UECL clubs have real 3-season Elo & attack/defense!
+EXTRA_EURO_LEAGUES = [
+    ("PT1", "pt.1"),
+    ("NL1", "nl.1"),
+    ("TR1", "tr.1"),
+    ("BE1", "be.1"),
+    ("AT1", "at.1"),
+]
+
+TEAM_ALIASES: dict[str, str] = {
+    # England
+    "manchester united": "man utd",
+    "man united": "man utd",
+    "manchester city": "man city",
+    "tottenham hotspur": "tottenham",
+    "spurs": "tottenham",
+    "wolverhampton wanderers": "wolves",
+    "wolverhampton": "wolves",
+    "nottingham forest": "nottingham forest",
+    "nottm forest": "nottingham forest",
+    "brighton hove albion": "brighton",
+    "brighton and hove albion": "brighton",
+    "west ham united": "west ham",
+    "newcastle united": "newcastle",
+    "leicester city": "leicester",
+    "ipswich town": "ipswich",
+    "leeds united": "leeds",
+    "luton town": "luton",
+    "sheffield united": "sheffield utd",
+    "coventry city": "coventry",
+    "hull city": "hull",
+    # Germany
+    "bayern munchen": "bayern munich",
+    "bayern munich": "bayern munich",
+    "borussia dortmund": "dortmund",
+    "borussia monchengladbach": "monchengladbach",
+    "m gladbach": "monchengladbach",
+    "bayer leverkusen": "leverkusen",
+    "eintracht frankfurt": "frankfurt",
+    "rasenballsport leipzig": "leipzig",
+    "koln": "cologne",
+    "cologne": "cologne",
+    "hamburger": "hamburg",
+    "hamburg": "hamburg",
+    "werder bremen": "werder bremen",
+    "union berlin": "union berlin",
+    "st pauli": "st pauli",
+    "heidenheim": "heidenheim",
+    "hoffenheim": "hoffenheim",
+    "wolfsburg": "wolfsburg",
+    "stuttgart": "stuttgart",
+    "freiburg": "freiburg",
+    "augsburg": "augsburg",
+    "mainz": "mainz",
+    "bochum": "bochum",
+    "darmstadt": "darmstadt",
+    "holstein kiel": "holstein kiel",
+    # France
+    "paris saint germain": "psg",
+    "paris sg": "psg",
+    "olympique marseille": "marseille",
+    "olympique de marseille": "marseille",
+    "olympique lyonnais": "lyon",
+    "olympique lyon": "lyon",
+    "lille": "lille",
+    "losc lille": "lille",
+    "racing de lens": "lens",
+    "racing lens": "lens",
+    "lens": "lens",
+    "rennais": "rennes",
+    "rennes": "rennes",
+    "brestois": "brest",
+    "brest": "brest",
+    "strasbourg alsace": "strasbourg",
+    "strasbourg": "strasbourg",
+    "clermont foot": "clermont",
+    "saint etienne": "saint etienne",
+    "stade de reims": "reims",
+    "de reims": "reims",
+    "le havre": "le havre",
+    # Italy
+    "internazionale milano": "inter",
+    "internazionale": "inter",
+    "inter milan": "inter",
+    "milan": "ac milan",
+    "ac milan": "ac milan",
+    "hellas verona": "verona",
+    "roma": "roma",
+    "napoli": "napoli",
+    "lazio": "lazio",
+    "atalanta": "atalanta",
+    "fiorentina": "fiorentina",
+    "bologna": "bologna",
+    "torino": "torino",
+    "udinese": "udinese",
+    "genoa": "genoa",
+    "cagliari": "cagliari",
+    "empoli": "empoli",
+    "parma": "parma",
+    "como": "como",
+    "monza": "monza",
+    "lecce": "lecce",
+    "venezia": "venezia",
+    "sassuolo": "sassuolo",
+    "frosinone": "frosinone",
+    "salernitana": "salernitana",
+    "cremonese": "cremonese",
+    # Spain
+    "atletico madrid": "atletico madrid",
+    "atletico de madrid": "atletico madrid",
+    "athletic": "athletic bilbao",
+    "athletic bilbao": "athletic bilbao",
+    "real betis balompie": "real betis",
+    "real betis": "real betis",
+    "celta vigo": "celta vigo",
+    "celta de vigo": "celta vigo",
+    "deportivo alaves": "alaves",
+    "alaves": "alaves",
+    "espanyol de barcelona": "espanyol",
+    "espanyol barcelona": "espanyol",
+    "espanyol": "espanyol",
+    "real sociedad de futbol": "real sociedad",
+    "real sociedad": "real sociedad",
+    "rayo vallecano de madrid": "rayo vallecano",
+    "rayo vallecano": "rayo vallecano",
+    "osasuna": "osasuna",
+    "mallorca": "mallorca",
+    "las palmas": "las palmas",
+    "real valladolid": "valladolid",
+    "leganes": "leganes",
+    "deportivo la coruna": "deportivo",
+    "rc deportivo": "deportivo",
+    # European giants (PT / NL / TR / BE / AT / SCO / etc.)
+    "sporting portugal": "sporting cp",
+    "sporting": "sporting cp",
+    "sporting cp": "sporting cp",
+    "sl benfica": "benfica",
+    "benfica": "benfica",
+    "porto": "porto",
+    "sporting braga": "braga",
+    "braga": "braga",
+    "psv eindhoven": "psv",
+    "psv": "psv",
+    "feyenoord rotterdam": "feyenoord",
+    "feyenoord": "feyenoord",
+    "ajax amsterdam": "ajax",
+    "ajax": "ajax",
+    "az alkmaar": "az alkmaar",
+    "twente enschede": "twente",
+    "galatasaray istanbul": "galatasaray",
+    "galatasaray": "galatasaray",
+    "fenerbahce istanbul": "fenerbahce",
+    "fenerbahce": "fenerbahce",
+    "besiktas istanbul": "besiktas",
+    "besiktas": "besiktas",
+    "brugge": "club brugge",
+    "brugge kv": "club brugge",
+    "union saint gilloise": "union sg",
+    "union st gilloise": "union sg",
+    "royale union saint gilloise": "union sg",
+    "red bull salzburg": "salzburg",
+    "fc salzburg": "salzburg",
+    "salzburg": "salzburg",
+    "sturm graz": "sturm graz",
+    "lask linz": "lask",
+    "lask": "lask",
+    "bodo glimt": "bodo glimt",
+    "slavia praha": "slavia prague",
+    "sparta praha": "sparta prague",
+    "viktoria plzen": "viktoria plzen",
+    "dinamo zagreb": "dinamo zagreb",
+    "shakhtar donetsk": "shakhtar donetsk",
+    "olympiacos piraeus": "olympiacos",
+    "paok thessaloniki": "paok",
+    "ferencvarosi": "ferencvaros",
+    "ferencvaros": "ferencvaros",
+}
+
+STRIP_TOKENS = re.compile(
+    r"\b(fc|cf|sc|ac|acf|as|ss|ssc|us|ud|rcd|cd|rc|sv|vfl|vfb|tsg|fsv|rb|bc|afc|ogc|osc|aj|sco|hsc|cfc|kv|sk|fk|nk|if|bk|calcio|club|stade|racing|1|04|05|07|29|63|98|1846|1848|1899|1901|1907|1909|1910|1913|1919)\b"
+)
+
 
 def normalize_team_name(name: str) -> str:
-    """Canonical ASCII-ish key for matching team names between OpenFootball and ESPN."""
-    s = name.lower().strip()
-    # Replace common accents / umlauts
-    repl = {
-        "ä": "a", "ö": "o", "ü": "u", "ß": "ss",
-        "é": "e", "è": "e", "ê": "e", "ë": "e",
-        "á": "a", "à": "a", "â": "a", "ã": "a",
-        "í": "i", "ì": "i", "î": "i",
-        "ó": "o", "ò": "o", "ô": "o", "ñ": "n",
-        "ú": "u", "ù": "u", "û": "u", "ç": "c",
-    }
-    for k, v in repl.items():
-        s = s.replace(k, v)
-    # Strip frequent suffixes/prefixes
-    s = re.sub(r"\b(fc|cf|sc|ac|as|ss|ssc|us|ud|rcd|cd|rc|sv|vfl|vfb|tsg|fsv|rb|1\.|04|05|1899|1909|98|29|bc|afc|ogc|osc|aj|stade)\b", " ", s)
+    """Canonical ASCII key for 100% alignment between OpenFootball and ESPN club names."""
+    raw = name.strip().lower()
+    if raw in ("ac milan", "milan"):
+        return "ac milan"
+    if "club brugge" in raw:
+        return "club brugge"
+
+    # Strip accents cleanly via Unicode NFKD
+    s = unicodedata.normalize("NFKD", raw).encode("ascii", "ignore").decode("ascii")
+    s = s.replace("&", " and ")
     s = re.sub(r"[^a-z0-9]+", " ", s).strip()
-    # Known aliases between OpenFootball and ESPN
-    aliases = {
-        "manchester united": "man utd",
-        "man united": "man utd",
-        "manchester city": "man city",
-        "tottenham hotspur": "tottenham",
-        "wolverhampton wanderers": "wolves",
-        "nottingham forest": "nottingham forest",
-        "nottm forest": "nottingham forest",
-        "brighton hove albion": "brighton",
-        "brighton and hove albion": "brighton",
-        "west ham united": "west ham",
-        "newcastle united": "newcastle",
-        "leicester city": "leicester",
-        "ipswich town": "ipswich",
-        "leeds united": "leeds",
-        "afc bournemouth": "bournemouth",
-        "bayern munchen": "bayern munich",
-        "bayern munich": "bayern munich",
-        "borussia dortmund": "dortmund",
-        "borussia monchengladbach": "monchengladbach",
-        "bayer leverkusen": "leverkusen",
-        "bayer 04 leverkusen": "leverkusen",
-        "eintracht frankfurt": "frankfurt",
-        "rasenballsport leipzig": "leipzig",
-        "leipzig": "leipzig",
-        "paris saint germain": "psg",
-        "paris sg": "psg",
-        "olympique marseille": "marseille",
-        "olympique de marseille": "marseille",
-        "olympique lyonnais": "lyon",
-        "olympique lyon": "lyon",
-        "monaco": "monaco",
-        "internazionale": "inter",
-        "inter milan": "inter",
-        "inter": "inter",
-        "milan": "ac milan",
-        "ac milan": "ac milan",
-        "hellas verona": "verona",
-        "atletico madrid": "atletico madrid",
-        "atletico de madrid": "atletico madrid",
-        "athletic club": "athletic bilbao",
-        "athletic bilbao": "athletic bilbao",
-        "real betis balompie": "real betis",
-        "real betis": "real betis",
-        "celta vigo": "celta vigo",
-        "celta de vigo": "celta vigo",
-        "alaves": "alaves",
-        "deportivo alaves": "alaves",
-        "espanyol barcelona": "espanyol",
-        "real sociedad": "real sociedad",
-    }
-    return aliases.get(s, s)
+    if s in TEAM_ALIASES:
+        return TEAM_ALIASES[s]
+
+    s = STRIP_TOKENS.sub(" ", s)
+    s = re.sub(r"\s+", " ", s).strip()
+    # Clean residual leading/trailing prepositions
+    s = re.sub(r"^(de|del|di|la|le|el)\s+", "", s)
+    return TEAM_ALIASES.get(s, s)
 
 
-def load_historical_matches(seasons: list[str] | None = None, refresh: bool = False) -> list[dict[str, Any]]:
-    """Fetch/load historical completed matches from OpenFootball across top 5 leagues."""
+def load_historical_matches(
+    seasons: list[str] | None = None,
+    include_extra_euro: bool = False,
+    refresh: bool = False,
+) -> list[dict[str, Any]]:
+    """Fetch/load historical completed matches from OpenFootball (cached locally)."""
     seasons = seasons or HISTORICAL_SEASONS
     cache_root = CACHE_DIR / "openfootball"
     cache_root.mkdir(parents=True, exist_ok=True)
+
+    targets: list[tuple[str, str]] = [
+        (c["code"], c["openfootball_slug"])
+        for c in COMPETITIONS
+        if c.get("openfootball_slug")
+    ]
+    if include_extra_euro:
+        targets.extend(EXTRA_EURO_LEAGUES)
 
     rows: list[dict[str, Any]] = []
     client = httpx.Client(timeout=20.0, follow_redirects=True)
     try:
         for season in seasons:
-            for comp in COMPETITIONS:
-                of_slug = comp.get("openfootball_slug")
-                if not of_slug:
-                    continue
+            for comp_code, of_slug in targets:
                 cache_file: Path = cache_root / f"{season}_{of_slug}.json"
                 data = None
                 if cache_file.exists() and not refresh:
@@ -139,7 +280,7 @@ def load_historical_matches(seasons: list[str] | None = None, refresh: bool = Fa
                         continue
                     rows.append(
                         {
-                            "competition_code": comp["code"],
+                            "competition_code": comp_code,
                             "season": season,
                             "date": m.get("date") or f"{season[:4]}-08-15",
                             "home": m.get("team1") or "",

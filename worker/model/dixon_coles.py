@@ -95,20 +95,25 @@ def round_1x2_to_100(p_home: float, p_draw: float, p_away: float) -> tuple[int, 
     return ints[0], ints[1], ints[2]
 
 
+def dominant_1x2(p_home: int, p_draw: int, p_away: int) -> str:
+    """Consistent 1X2 outcome selector across score extraction, conclusion, and evaluation."""
+    if p_draw >= p_home and p_draw >= p_away:
+        return "D"
+    # True dead-heat toss-up (e.g. 35/30/35 or 36/29/35) -> tactical draw call
+    if abs(p_home - p_away) <= 1 and p_draw >= 29:
+        return "D"
+    return "H" if p_home >= p_away else "A"
+
+
 def extract_top_scores(
     mat: np.ndarray,
     p_home_int: int,
     p_draw_int: int,
     p_away_int: int,
-    top_k: int = 3,
+    top_k: int = 6,
 ) -> list[dict[str, Any]]:
-    """Extract primary predicted score + 2 alternatives, enforcing F-08 outcome consistency."""
-    if p_home_int >= p_draw_int and p_home_int >= p_away_int:
-        dominant = "H"
-    elif p_away_int >= p_home_int and p_away_int >= p_draw_int:
-        dominant = "A"
-    else:
-        dominant = "D"
+    """Extract primary predicted score + alternatives, enforcing F-08 outcome consistency."""
+    dominant = dominant_1x2(p_home_int, p_draw_int, p_away_int)
 
     all_cells = []
     for h in range(mat.shape[0]):

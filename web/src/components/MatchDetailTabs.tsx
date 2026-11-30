@@ -19,6 +19,7 @@ import type { AvailabilityEntry, FormEntry, MatchDetail } from "@/lib/types";
 import { PitchView } from "./PitchView";
 import { ProbBar } from "./ProbBar";
 import { TeamBadge } from "./TeamBadge";
+import { TeamComparisonBars } from "./TeamComparisonBars";
 
 type TabId = "prediksi" | "form" | "skuad" | "berita" | "info";
 
@@ -284,19 +285,21 @@ export function MatchDetailTabs({ match }: { match: MatchDetail }) {
                     )}
 
                     {pred.top_scores.length > 1 && (
-                      <div className="space-y-2">
+                      <div className="space-y-1.5">
                         <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-                          2 Alternatif Terdekat
+                          Distribusi Skor Lainnya
                         </p>
-                        {pred.top_scores.slice(1, 3).map((alt) => (
-                          <div
-                            key={alt.score}
-                            className="flex items-center justify-between rounded-xl border border-slate-800 bg-slate-900/60 px-3.5 py-2.5"
-                          >
-                            <span className="font-mono text-base font-bold text-slate-100">{alt.score}</span>
-                            <span className="font-mono text-xs text-slate-400">{alt.prob}%</span>
-                          </div>
-                        ))}
+                        <div className="grid grid-cols-2 gap-1.5">
+                          {pred.top_scores.slice(1, 5).map((alt) => (
+                            <div
+                              key={alt.score}
+                              className="flex items-center justify-between rounded-lg border border-slate-800 bg-slate-900/60 px-3 py-2"
+                            >
+                              <span className="font-mono text-sm font-bold text-slate-100">{alt.score}</span>
+                              <span className="font-mono text-xs text-slate-400">{alt.prob}%</span>
+                            </div>
+                          ))}
+                        </div>
                       </div>
                     )}
                   </div>
@@ -323,6 +326,9 @@ export function MatchDetailTabs({ match }: { match: MatchDetail }) {
                   )}
                 </div>
               </div>
+
+              {/* Visual Head-to-Head Strength Comparison Bars */}
+              <TeamComparisonBars match={match} />
 
               {/* Key Factors */}
               <div className="rounded-2xl border border-slate-800 bg-[#111827] p-5">

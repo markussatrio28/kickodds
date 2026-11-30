@@ -11,10 +11,16 @@ LEAGUE_BASE_ELO = {
     "BL1": 1570.0,
     "SA": 1580.0,
     "FL1": 1530.0,
-    "UCL": 1540.0,
-    "UEL": 1470.0,
-    "UECL": 1410.0,
+    "PT1": 1495.0,
+    "NL1": 1490.0,
+    "TR1": 1465.0,
+    "BE1": 1465.0,
+    "AT1": 1435.0,
+    "UCL": 1550.0,
+    "UEL": 1480.0,
+    "UECL": 1420.0,
 }
+UEFA_COMPS = {"UCL", "UEL", "UECL"}
 
 
 def goal_diff_multiplier(gd: int) -> float:
@@ -84,7 +90,8 @@ class EloEngine:
     def update(self, home_key: str, away_key: str, hg: int, ag: int, comp_code: str = "EPL") -> tuple[float, float]:
         rh = self.get(home_key, comp_code)
         ra = self.get(away_key, comp_code)
-        exp_h = expected_score(rh, ra, self.home_adv)
+        h_adv = 80.0 if comp_code in UEFA_COMPS else self.home_adv
+        exp_h = expected_score(rh, ra, h_adv)
         actual_h = 1.0 if hg > ag else (0.5 if hg == ag else 0.0)
         mult = goal_diff_multiplier(hg - ag)
         delta = self.k_factor * mult * (actual_h - exp_h)

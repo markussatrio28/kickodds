@@ -1,12 +1,26 @@
 @import "tailwindcss";
 
+:root {
+  --bg-canvas: #0b0f17;
+  --bg-surface: #111724;
+  --bg-elevated: #172032;
+  --border-subtle: #1e293b;
+  --border-strong: #334155;
+  --text-primary: #f8fafc;
+  --text-secondary: #cbd5e1;
+  --text-muted: #94a3b8;
+  --accent-home: #3b82f6;
+  --accent-draw: #64748b;
+  --accent-away: #f97316;
+}
+
 @layer base {
   html {
     color-scheme: dark;
   }
   body {
-    background-color: #090d16;
-    color: #f1f5f9;
+    background-color: var(--bg-canvas);
+    color: var(--text-primary);
     font-family: var(--font-jakarta), ui-sans-serif, system-ui, -apple-system, sans-serif;
   }
   .font-mono {
@@ -14,7 +28,6 @@
   }
 }
 
-/* Clean thin scrollbar for horizontal date/filter bars */
 .scrollbar-thin::-webkit-scrollbar {
   height: 4px;
 }

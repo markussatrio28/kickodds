@@ -497,3 +497,108 @@ class EspnClient:
                     "is_official": False,  # Clearly marked as predicted lineup
                 }
         return None
+
+    def fetch_season_completed_matches(self, refresh_current_month: bool = True) -> list[dict[str, Any]]:
+        """Fetch completed 2025-26 UEFA & 2026-27 all-competition matches by YYYYMM (cached locally).
+
+        Bridges the gap after May 2026 so Dixon-Coles & Elo see every match up to today!
+        """
+        import json
+        from config import CACHE_DIR
+        from sources.openfootball import normalize_team_name
+
+        cache_dir = CACHE_DIR / "espn_months"
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        now = utc_now()
+        cur_ym = now.strftime("%Y%m")
+
+        # Generate YYYYMM list: 2025-26 UEFA months + 2026-27 current season months up to cur_ym
+        uefa_2526_months = ["202509", "202510", "202511", "202512", "202601", "202602", "202603", "202604", "202605"]
+        cur_season_months: list[str] = []
+        y, m = 2026, 8
+        while f"{y:04d}{m:02d}" <= cur_ym:
+            cur_season_months.append(f"{y:04d}{m:02d}")
+            m += 1
+            if m > 12:
+                m = 1
+                y += 1
+
+        results: list[dict[str, Any]] = []
+        seen_ids: set[str] = set()
+
+        for comp in COMPETITIONS:
+            code = comp["code"]
+            slug = comp["espn_slug"]
+            months = (uefa_2526_months + cur_season_months) if comp["is_knockout_capable"] else cur_season_months
+
+            for ym in months:
+                cfile = cache_dir / f"{code}_{ym}.json"
+                raw_events = None
+                use_cache = cfile.exists() and not (refresh_current_month and ym == cur_ym)
+                if use_cache:
+                    try:
+                        raw_events = json.loads(cfile.read_text(encoding="utf-8"))
+                    except Exception:
+                        raw_events = None
+
+                if raw_events is None:
+                    data = self._get(f"{BASE}/site/v2/sports/soccer/{slug}/scoreboard?dates={ym}&limit=200")
+                    if not data:
+                        continue
+                    raw_events = []
+                    for ev in data.get("events") or []:
+                        comps = ev.get("competitions") or []
+                        if not comps:
+                            continue
+                        c0 = comps[0]
+                        if _map_status(c0.get("status") or ev.get("status") or {}) != "FINISHED":
+                            continue
+                        competitors = c0.get("competitors") or []
+                        hc = next((x for x in competitors if x.get("homeAway") == "home"), None)
+                        ac = next((x for x in competitors if x.get("homeAway") == "away"), None)
+                        if not hc or not ac:
+                            continue
+                        hs, as_ = hc.get("score"), ac.get("score")
+                        if not (str(hs).isdigit() and str(as_).isdigit()):
+                            continue
+                        ht_name = (hc.get("team") or {}).get("displayName") or ""
+                        at_name = (ac.get("team") or {}).get("displayName") or ""
+                        if not ht_name or not at_name:
+                            continue
+                        raw_events.append(
+                            {
+                                "id": str(ev.get("id")),
+                                "date": _parse_iso_utc(ev.get("date"))[:10],
+                                "season": "2025-26" if ym < "202607" else "2026-27",
+                                "home": ht_name,
+                                "away": at_name,
+                                "home_goals": int(hs),
+                                "away_goals": int(as_),
+                            }
+                        )
+                    try:
+                        cfile.write_text(json.dumps(raw_events), encoding="utf-8")
+                    except Exception:
+                        pass
+
+                for item in raw_events or []:
+                    eid = f"{code}_{item['id']}"
+                    if eid in seen_ids:
+                        continue
+                    seen_ids.add(eid)
+                    results.append(
+                        {
+                            "competition_code": code,
+                            "season": item["season"],
+                            "date": item["date"],
+                            "home": item["home"],
+                            "away": item["away"],
+                            "home_key": normalize_team_name(item["home"]),
+                            "away_key": normalize_team_name(item["away"]),
+                            "home_goals": int(item["home_goals"]),
+                            "away_goals": int(item["away_goals"]),
+                        }
+                    )
+
+        results.sort(key=lambda r: r["date"])
+        return results

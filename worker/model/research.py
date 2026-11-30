@@ -290,26 +290,23 @@ def build_consistent_conclusion_id(
     key_qual_note: str | None = None,
 ) -> str:
     """Compose a natural Bahasa Indonesia conclusion strictly aligned with final 1X2 & score (PRD §9.4)."""
-    if p_home >= p_away and p_home >= p_draw:
-        fav = home_name
-        fav_p = p_home
+    from model.dixon_coles import dominant_1x2
+
+    dom = dominant_1x2(p_home, p_draw, p_away)
+    if dom == "H":
         lead = (
             f"{home_name} diunggulkan kuat meraih kemenangan kandang atas {away_name} ({p_home}%)"
             if p_home >= 55
             else f"{home_name} sedikit lebih diunggulkan di kandang melawan {away_name} ({p_home}% vs {p_away}%)"
         )
-    elif p_away >= p_home and p_away >= p_draw:
-        fav = away_name
-        fav_p = p_away
+    elif dom == "A":
         lead = (
             f"Meski bermain tandang, {away_name} lebih diunggulkan mengatasi {home_name} ({p_away}%)"
             if p_away >= 52
             else f"{away_name} unggul tipis secara probabilitas tandang atas {home_name} ({p_away}% vs {p_home}%)"
         )
     else:
-        fav = None
-        fav_p = p_draw
-        lead = f"Pertandingan {home_name} kontra {away_name} diprediksi berjalan sangat ketat dengan potensi imbang tinggi ({p_draw}%)"
+        lead = f"Pertandingan {home_name} kontra {away_name} berimbang ketat ({p_home}% vs {p_away}%) dengan peluang seri signifikan ({p_draw}%)"
 
     # Evidence sentence from form & standings
     ev_parts: list[str] = []

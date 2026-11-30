@@ -336,6 +336,17 @@ def _supabase_rest_base(url: str) -> str:
     return u if u.endswith("/rest/v1") else f"{u}/rest/v1"
 
 
+def _get_sb_credentials() -> tuple[str, str]:
+    url = (os.environ.get("SUPABASE_URL") or os.environ.get("NEXT_PUBLIC_SUPABASE_URL") or "").strip()
+    key = (
+        os.environ.get("SUPABASE_SERVICE_ROLE_KEY")
+        or os.environ.get("SUPABASE_SECRET_KEY")
+        or os.environ.get("SUPABASE_KEY")
+        or ""
+    ).strip()
+    return url, key
+
+
 def sync_table_to_supabase(
     table: str,
     rows: list[dict[str, Any]],
@@ -344,8 +355,7 @@ def sync_table_to_supabase(
     batch_size: int = 200,
 ) -> list[dict[str, Any]]:
     """Upsert rows to Supabase PostgREST in batches (supports sb_secret_* and legacy JWT keys)."""
-    url = os.environ.get("SUPABASE_URL", "").strip()
-    key = os.environ.get("SUPABASE_SERVICE_ROLE_KEY", "").strip()
+    url, key = _get_sb_credentials()
     if not url or not key or not rows:
         return []
     import time
@@ -417,9 +427,13 @@ def _jparse(raw: Any, fallback: Any) -> Any:
 
 def sync_all_to_supabase(db_path: Path = DB_PATH) -> dict[str, int]:
     """Sync all local SQLite tables to Supabase PostgreSQL in foreign-key order (idempotent)."""
-    url = os.environ.get("SUPABASE_URL", "").strip()
-    key = os.environ.get("SUPABASE_SERVICE_ROLE_KEY", "").strip()
+    url, key = _get_sb_credentials()
     if not url or not key:
+        if os.environ.get("GITHUB_ACTIONS") == "true":
+            raise RuntimeError(
+                "Missing SUPABASE_URL or SUPABASE_SERVICE_ROLE_KEY in GitHub Actions Secrets! "
+                "Add both in Repo -> Settings -> Secrets and variables -> Actions."
+            )
         print("[supabase] Skipped sync (SUPABASE_URL or SUPABASE_SERVICE_ROLE_KEY not set)")
         return {}
 

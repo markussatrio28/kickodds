@@ -6,7 +6,7 @@ import json
 
 from config import utc_now
 from db import get_conn, init_db, log_pipeline_run
-from model.dixon_coles import compute_brier, compute_log_loss
+from model.dixon_coles import compute_brier, compute_log_loss, dominant_1x2
 
 
 def run() -> dict[str, int]:
@@ -31,7 +31,7 @@ def run() -> dict[str, int]:
             hg, ag = int(r["home_score"]), int(r["away_score"])
             actual_res = "H" if hg > ag else ("D" if hg == ag else "A")
             ph, pd, pa = int(r["p_home"]), int(r["p_draw"]), int(r["p_away"])
-            pred_res = "H" if (ph >= pd and ph >= pa) else ("A" if (pa >= ph and pa >= pd) else "D")
+            pred_res = dominant_1x2(ph, pd, pa)
 
             top_scores = json.loads(r["top_scores"] or "[]")
             pred_score = top_scores[0]["score"] if top_scores else "1-1"

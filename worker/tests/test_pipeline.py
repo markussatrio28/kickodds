@@ -13,6 +13,7 @@ from config import is_dini_hari_wib, is_whitelisted_url, to_wib
 from model.dixon_coles import (
     calibrate_1x2,
     confidence_label,
+    dominant_1x2,
     extract_top_scores,
     matrix_to_1x2,
     round_1x2_to_100,
@@ -22,6 +23,7 @@ from model.dixon_coles import (
 from model.elo import EloEngine
 from model.research import RawFactor, apply_qualitative_cap, validate_news_factors
 from predict import _clean_qual_note, _estimate_missing_dc_params
+from sources.openfootball import normalize_team_name
 
 
 class TestKickOddsCore(unittest.TestCase):
@@ -50,12 +52,27 @@ class TestKickOddsCore(unittest.TestCase):
             top = extract_top_scores(mat, ih, id_, ia, top_k=3)
             self.assertEqual(len(top), 3)
             h0, a0 = map(int, top[0]["score"].split("-"))
-            if ih >= id_ and ih >= ia:
+            dom = dominant_1x2(ih, id_, ia)
+            if dom == "H":
                 self.assertGreater(h0, a0, f"Primary score {top[0]} must match home favorite ({ih}/{id_}/{ia})")
-            elif ia >= ih and ia >= id_:
+            elif dom == "A":
                 self.assertGreater(a0, h0, f"Primary score {top[0]} must match away favorite ({ih}/{id_}/{ia})")
             else:
-                self.assertEqual(h0, a0, f"Primary score {top[0]} must match draw favorite ({ih}/{id_}/{ia})")
+                self.assertEqual(h0, a0, f"Primary score {top[0]} must match draw ({ih}/{id_}/{ia})")
+
+    def test_club_name_alignment_across_providers(self) -> None:
+        pairs = [
+            ("FC Internazionale Milano", "Internazionale"),
+            ("Club Atlético de Madrid", "Atlético Madrid"),
+            ("Real Sociedad de Fútbol", "Real Sociedad"),
+            ("ACF Fiorentina", "Fiorentina"),
+            ("Racing Club de Lens", "Lens"),
+            ("1. FC Köln", "FC Cologne"),
+            ("Hamburger SV", "Hamburg SV"),
+            ("Stade Brestois 29", "Brest"),
+        ]
+        for a, b in pairs:
+            self.assertEqual(normalize_team_name(a), normalize_team_name(b), f"Mismatch: {a} vs {b}")
 
     def test_confidence_tiers(self) -> None:
         self.assertEqual(confidence_label(62, 22, 16), "Tinggi")

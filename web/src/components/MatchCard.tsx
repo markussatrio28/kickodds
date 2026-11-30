@@ -1,5 +1,8 @@
+"use client";
+
+import React from "react";
 import Link from "next/link";
-import { CheckCircle2, Clock, MapPin, Moon, XCircle } from "lucide-react";
+import { CheckCircle2, Flame, Moon, Star, XCircle } from "lucide-react";
 import type { MatchListItem } from "@/lib/types";
 import { formatWibTime, isDiniHariWib } from "@/lib/time";
 import { CountryFlag } from "./CountryFlag";
@@ -7,108 +10,223 @@ import { ProbBar } from "./ProbBar";
 import { TeamBadge } from "./TeamBadge";
 
 const STATUS_BADGE: Record<MatchListItem["status"], { label: string; cls: string }> = {
-  SCHEDULED: { label: "Terjadwal", cls: "bg-slate-800 text-slate-300 border-slate-700" },
-  LINEUP_READY: { label: "Lineup Rilis", cls: "bg-emerald-500/15 text-emerald-300 border-emerald-500/30" },
-  LIVE: { label: "Berlangsung", cls: "bg-rose-500/20 text-rose-300 border-rose-500/40 animate-pulse" },
-  FINISHED: { label: "Selesai", cls: "bg-slate-800/80 text-slate-400 border-slate-700/80" },
-  POSTPONED: { label: "Ditunda", cls: "bg-amber-500/15 text-amber-300 border-amber-500/30" },
+  SCHEDULED: { label: "Terjadwal", cls: "text-slate-400" },
+  LINEUP_READY: { label: "Lineup Resmi", cls: "text-emerald-400 font-semibold" },
+  LIVE: { label: "LIVE", cls: "text-rose-400 font-bold animate-pulse" },
+  FINISHED: { label: "Selesai", cls: "text-slate-500" },
+  POSTPONED: { label: "Ditunda", cls: "text-amber-400" },
 };
 
-const VERSION_LABEL: Record<string, string> = {
-  H2: "H-2",
-  H1: "H-1",
-  LINEUP: "Lineup Resmi",
-};
+interface MatchCardProps {
+  match: MatchListItem;
+  showLeagueHeader?: boolean;
+  favTeams?: string[];
+  onToggleFavTeam?: (teamId: string, e: React.MouseEvent) => void;
+}
 
-export function MatchCard({ match }: { match: MatchListItem }) {
+export function MatchCard({
+  match,
+  showLeagueHeader = true,
+  favTeams = [],
+  onToggleFavTeam,
+}: MatchCardProps) {
   const diniHari = isDiniHariWib(match.kickoff_utc);
   const wibTime = formatWibTime(match.kickoff_utc);
   const st = STATUS_BADGE[match.status] ?? STATUS_BADGE.SCHEDULED;
   const pred = match.prediction;
   const topScore = pred?.top_scores?.[0]?.score;
+  const isFinishedOrLive = match.status === "FINISHED" || match.status === "LIVE";
+
+  const homeFav = favTeams.includes(match.home.id);
+  const awayFav = favTeams.includes(match.away.id);
+
+  // Determine favored team label
+  let favText = "";
+  let favColor = "text-slate-300 border-slate-700 bg-slate-800/80";
+  if (pred) {
+    if (pred.p_draw >= pred.p_home && pred.p_draw >= pred.p_away) {
+      favText = `Ketat / Seri ${pred.p_draw}%`;
+    } else if (Math.abs(pred.p_home - pred.p_away) <= 3 && pred.p_draw >= 29) {
+      favText = `Seimbang · ${pred.p_draw}% Seri`;
+    } else if (pred.p_home > pred.p_away) {
+      favText = `${match.home.abbreviation} ${pred.p_home}%`;
+      favColor = "text-blue-300 border-blue-500/30 bg-blue-500/10";
+    } else {
+      favText = `${match.away.abbreviation} ${pred.p_away}%`;
+      favColor = "text-orange-300 border-orange-500/30 bg-orange-500/10";
+    }
+  }
 
   return (
     <Link
       href={`/match/${encodeURIComponent(match.id)}`}
-      className="group block rounded-2xl border border-slate-800/90 bg-[#111827] p-4 transition-all hover:border-sky-500/40 hover:bg-[#141D2F] hover:shadow-lg hover:shadow-sky-950/20"
+      className="group flex flex-col justify-between rounded-xl border border-slate-800/90 bg-[#111724] p-3.5 sm:p-4 transition-colors hover:border-slate-600 hover:bg-[#151D2E] focus-visible:outline-2 focus-visible:outline-sky-400"
     >
-      {/* Top metadata row */}
-      <div className="flex items-center justify-between gap-2 text-xs mb-3">
+      {/* Top Row: Time WIB + League (optional) + Confidence / Status */}
+      <div className="flex items-center justify-between gap-2 text-[11px] mb-3">
         <div className="flex items-center gap-2 min-w-0">
-          <CountryFlag code={match.flag_code} />
-          <span className="font-semibold text-slate-200 truncate">{match.competition_code}</span>
-          {match.matchday && (
-            <span className="text-slate-500 hidden sm:inline">· Matchday {match.matchday}</span>
-          )}
-        </div>
-        <div className="flex items-center gap-1.5 shrink-0">
+          <span className="font-mono tabular-nums font-bold text-slate-200 bg-slate-900 border border-slate-800 rounded px-1.5 py-0.5">
+            {wibTime}
+          </span>
           {diniHari && match.status !== "FINISHED" && (
             <span
-              className="inline-flex items-center gap-1 rounded-full border border-indigo-400/30 bg-indigo-500/15 px-2 py-0.5 text-[10px] font-semibold text-indigo-300"
-              title="Laga Eropa dini hari WIB (00:00–05:59)"
+              className="inline-flex items-center gap-1 text-[10px] font-medium text-indigo-300"
+              title="Dini hari WIB (00:00–05:59)"
             >
-              <Moon className="h-2.5 w-2.5" />
-              Dini hari
+              <Moon className="h-3 w-3" />
+              <span className="hidden sm:inline">Dini hari</span>
             </span>
           )}
-          <span className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold ${st.cls}`}>
-            {st.label}
-          </span>
+          {showLeagueHeader && (
+            <span className="inline-flex items-center gap-1.5 text-slate-400 truncate">
+              <CountryFlag code={match.flag_code} className="w-4 h-2.5 rounded-[1px]" />
+              <span className="font-medium">{match.competition_code}</span>
+            </span>
+          )}
+          <span className={st.cls}>· {st.label}</span>
+        </div>
+
+        <div className="flex items-center gap-1.5 shrink-0">
+          {pred?.confidence === "Tinggi" && !match.evaluation && (
+            <span
+              className="inline-flex items-center gap-0.5 rounded border border-emerald-500/30 bg-emerald-500/10 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-300"
+              title="Keyakinan Tinggi (Peluang ≥ 60%)"
+            >
+              <Flame className="h-2.5 w-2.5" />
+              Tinggi
+            </span>
+          )}
+          {match.evaluation && (
+            <span
+              className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+                match.evaluation.correct_1x2
+                  ? "bg-emerald-500/15 text-emerald-300 border border-emerald-500/30"
+                  : "bg-rose-500/15 text-rose-300 border border-rose-500/30"
+              }`}
+            >
+              {match.evaluation.correct_1x2 ? (
+                <>
+                  <CheckCircle2 className="h-3 w-3" />
+                  {match.evaluation.correct_score ? "Tepat Skor" : "Tepat 1X2"}
+                </>
+              ) : (
+                <>
+                  <XCircle className="h-3 w-3" />
+                  Meleset
+                </>
+              )}
+            </span>
+          )}
         </div>
       </div>
 
-      {/* Teams + Score / Kickoff WIB */}
-      <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-3 mb-3.5">
-        <div className="flex items-center gap-2.5 min-w-0">
-          <TeamBadge
-            abbreviation={match.home.abbreviation}
-            colorPrimary={match.home.color_primary}
-            colorSecondary={match.home.color_secondary}
-            name={match.home.name}
-          />
-          <div className="min-w-0">
-            <p className="font-semibold text-sm text-white truncate group-hover:text-sky-300 transition-colors">
-              {match.home.short_name}
-            </p>
-            <p className="text-[11px] text-slate-500">Kandang</p>
-          </div>
-        </div>
-
-        <div className="flex flex-col items-center justify-center px-2 text-center">
-          {match.status === "FINISHED" || match.status === "LIVE" ? (
-            <div className="font-mono tabular-nums text-xl font-extrabold text-white tracking-wider">
-              {match.home_score ?? 0} - {match.away_score ?? 0}
-            </div>
-          ) : (
-            <div className="inline-flex items-center gap-1 rounded-lg bg-slate-900/90 border border-slate-800 px-2.5 py-1 font-mono tabular-nums text-xs font-bold text-sky-300">
-              <Clock className="h-3 w-3 text-sky-400" />
-              {wibTime}
-            </div>
-          )}
-          {topScore && (
-            <span className="mt-1 text-[11px] text-slate-400 font-mono tabular-nums">
-              Pred: <strong className="text-slate-200">{topScore}</strong>
+      {/* Middle Scoreboard Rows: Full club names readable on 360px mobile! */}
+      <div className="grid grid-cols-[1fr_auto] items-center gap-3 mb-3.5">
+        <div className="space-y-2 min-w-0">
+          {/* Home Team Row */}
+          <div className="flex items-center gap-2.5 min-w-0">
+            <TeamBadge
+              abbreviation={match.home.abbreviation}
+              colorPrimary={match.home.color_primary}
+              colorSecondary={match.home.color_secondary}
+              size="sm"
+              name={match.home.name}
+            />
+            <span
+              className={`text-sm truncate transition-colors group-hover:text-white ${
+                isFinishedOrLive && (match.home_score ?? 0) > (match.away_score ?? 0)
+                  ? "font-bold text-white"
+                  : "font-medium text-slate-200"
+              }`}
+            >
+              {match.home.name}
             </span>
-          )}
+            {onToggleFavTeam && (
+              <button
+                type="button"
+                onClick={(e) => onToggleFavTeam(match.home.id, e)}
+                aria-label={`Favoritkan ${match.home.name}`}
+                className={`p-0.5 rounded transition-colors ${
+                  homeFav ? "text-amber-400" : "text-slate-600 hover:text-slate-300"
+                }`}
+              >
+                <Star className={`h-3.5 w-3.5 ${homeFav ? "fill-amber-400" : ""}`} />
+              </button>
+            )}
+          </div>
+
+          {/* Away Team Row */}
+          <div className="flex items-center gap-2.5 min-w-0">
+            <TeamBadge
+              abbreviation={match.away.abbreviation}
+              colorPrimary={match.away.color_primary}
+              colorSecondary={match.away.color_secondary}
+              size="sm"
+              name={match.away.name}
+            />
+            <span
+              className={`text-sm truncate transition-colors group-hover:text-white ${
+                isFinishedOrLive && (match.away_score ?? 0) > (match.home_score ?? 0)
+                  ? "font-bold text-white"
+                  : "font-medium text-slate-200"
+              }`}
+            >
+              {match.away.name}
+            </span>
+            {onToggleFavTeam && (
+              <button
+                type="button"
+                onClick={(e) => onToggleFavTeam(match.away.id, e)}
+                aria-label={`Favoritkan ${match.away.name}`}
+                className={`p-0.5 rounded transition-colors ${
+                  awayFav ? "text-amber-400" : "text-slate-600 hover:text-slate-300"
+                }`}
+              >
+                <Star className={`h-3.5 w-3.5 ${awayFav ? "fill-amber-400" : ""}`} />
+              </button>
+            )}
+          </div>
         </div>
 
-        <div className="flex items-center justify-end gap-2.5 min-w-0 text-right">
-          <div className="min-w-0">
-            <p className="font-semibold text-sm text-white truncate group-hover:text-sky-300 transition-colors">
-              {match.away.short_name}
-            </p>
-            <p className="text-[11px] text-slate-500">Tandang</p>
-          </div>
-          <TeamBadge
-            abbreviation={match.away.abbreviation}
-            colorPrimary={match.away.color_primary}
-            colorSecondary={match.away.color_secondary}
-            name={match.away.name}
-          />
+        {/* Right Column: Live/Final Score + Predicted Score Callout */}
+        <div className="flex items-center gap-2.5 shrink-0">
+          {isFinishedOrLive && (
+            <div className="flex flex-col items-end justify-between space-y-2 pr-2 border-r border-slate-800 font-mono tabular-nums text-sm">
+              <span
+                className={
+                  (match.home_score ?? 0) >= (match.away_score ?? 0)
+                    ? "font-extrabold text-white"
+                    : "font-medium text-slate-400"
+                }
+              >
+                {match.home_score ?? 0}
+              </span>
+              <span
+                className={
+                  (match.away_score ?? 0) >= (match.home_score ?? 0)
+                    ? "font-extrabold text-white"
+                    : "font-medium text-slate-400"
+                }
+              >
+                {match.away_score ?? 0}
+              </span>
+            </div>
+          )}
+
+          {pred && topScore && (
+            <div className="flex flex-col items-end text-right">
+              <span className={`rounded border px-2 py-0.5 text-[11px] font-bold font-mono tabular-nums ${favColor}`}>
+                {favText}
+              </span>
+              <span className="mt-1 text-[11px] text-slate-400 font-mono tabular-nums">
+                Skor <strong className="text-slate-100">{topScore}</strong>
+              </span>
+            </div>
+          )}
         </div>
       </div>
 
-      {/* Probability Bar */}
+      {/* Bottom Row: Segmented ProbBar + xG expectation */}
       {pred ? (
         <div className="pt-2.5 border-t border-slate-800/80">
           <ProbBar
@@ -119,49 +237,18 @@ export function MatchCard({ match }: { match: MatchListItem }) {
             awayLabel={match.away.abbreviation}
             compact
           />
-          <div className="mt-2.5 flex items-center justify-between gap-2 text-[11px] text-slate-400">
-            <span className="inline-flex items-center gap-1 truncate">
-              {match.venue ? (
-                <>
-                  <MapPin className="h-3 w-3 shrink-0 text-slate-500" />
-                  <span className="truncate">{match.venue}</span>
-                </>
-              ) : (
-                <span>Keyakinan: {pred.confidence}</span>
-              )}
+          <div className="mt-2 flex items-center justify-between text-[10px] text-slate-500 font-mono">
+            <span>
+              xG Model: {pred.lambda_home.toFixed(2)} – {pred.lambda_away.toFixed(2)}
             </span>
-
-            <div className="flex items-center gap-2 shrink-0">
-              {match.evaluation && (
-                <span
-                  className={`inline-flex items-center gap-1 font-semibold ${
-                    match.evaluation.correct_1x2 ? "text-emerald-400" : "text-rose-400"
-                  }`}
-                >
-                  {match.evaluation.correct_1x2 ? (
-                    <>
-                      <CheckCircle2 className="h-3.5 w-3.5" />
-                      {match.evaluation.correct_score ? "Tepat Skor!" : "Tepat 1X2"}
-                    </>
-                  ) : (
-                    <>
-                      <XCircle className="h-3.5 w-3.5" />
-                      Meleset
-                    </>
-                  )}
-                </span>
-              )}
-              {!match.evaluation && (
-                <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] font-medium text-slate-300">
-                  {VERSION_LABEL[pred.version] ?? pred.version}
-                </span>
-              )}
-            </div>
+            <span>
+              Elo {Math.round(match.home.elo_rating)} vs {Math.round(match.away.elo_rating)}
+            </span>
           </div>
         </div>
       ) : (
-        <div className="pt-2 border-t border-slate-800/80 text-xs text-slate-500 text-center">
-          Prediksi sedang disiapkan…
+        <div className="pt-2 border-t border-slate-800/80 text-xs text-slate-500">
+          Menghitung probabilitas…
         </div>
       )}
     </Link>

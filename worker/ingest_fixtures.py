@@ -74,9 +74,9 @@ def _fetch_summary_task(espn_slug: str, event_id: str, match_id: str) -> tuple[s
         c.close()
 
 
-def _populate_historical_h2h(conn) -> int:
-    """Fill head_to_head from 3-season OpenFootball history for matches that lack H2H."""
-    hist = load_historical_matches()
+def _populate_historical_h2h(conn, extra_matches: list[dict[str, Any]] | None = None) -> int:
+    """Fill head_to_head from 3-season OpenFootball + 2025-27 ESPN history."""
+    hist = load_historical_matches(include_extra_euro=True) + (extra_matches or [])
     if not hist:
         return 0
 
@@ -305,8 +305,50 @@ def run(days_back: int = 3, days_ahead: int = 7) -> dict[str, int]:
                         (art["url"], dom, label, art["title"], art["summary"], art["published_at"]),
                     )
 
-            h2h_hist = _populate_historical_h2h(conn)
-            details = f"matches={total_matches}, standings={total_standings}, summaries={len(summaries)}, forms={forms_saved}, lineups={lineups_saved}, h2h_hist={h2h_hist}"
+            season_hist = espn.fetch_season_completed_matches(refresh_current_month=True)
+            h2h_hist = _populate_historical_h2h(conn, extra_matches=season_hist)
+
+            # Enrich missing shot-based xG on team_form for teams playing in upcoming matches (capped at 45 fast calls)
+            missing_xg_rows = conn.execute(
+                """
+                SELECT DISTINCT tf.match_ref, m.competition_code
+                FROM team_form tf
+                JOIN matches m ON (m.home_id = tf.team_id OR m.away_id = tf.team_id)
+                WHERE m.status IN ('SCHEDULED', 'LINEUP_READY')
+                  AND tf.xg_for IS NULL
+                  AND tf.match_ref LIKE 'espn_%'
+                ORDER BY tf.match_date DESC
+                LIMIT 45
+                """
+            ).fetchall()
+
+        xg_filled = 0
+        if missing_xg_rows:
+            from config import COMP_BY_CODE
+
+            xg_tasks = []
+            for mr in missing_xg_rows:
+                eid = mr["match_ref"].replace("espn_", "")
+                slug = COMP_BY_CODE[mr["competition_code"]]["espn_slug"]
+                xg_tasks.append((slug, eid, mr["match_ref"]))
+
+            with ThreadPoolExecutor(max_workers=8) as pool:
+                futs = [pool.submit(_fetch_summary_task, sl, eid, mref) for sl, eid, mref in xg_tasks]
+                xg_results = [fut.result() for fut in as_completed(futs)]
+
+            with get_conn() as conn:
+                for mref, s in xg_results:
+                    if not s:
+                        continue
+                    for tid_x, (xgf, xga) in (s.get("match_xg") or {}).items():
+                        cur = conn.execute(
+                            "UPDATE team_form SET xg_for=?, xg_against=? WHERE team_id=? AND match_ref=?",
+                            (xgf, xga, tid_x, mref),
+                        )
+                        xg_filled += cur.rowcount
+
+        with get_conn() as conn:
+            details = f"matches={total_matches}, standings={total_standings}, summaries={len(summaries)}, forms={forms_saved}, xg_filled={xg_filled}, lineups={lineups_saved}, h2h_hist={h2h_hist}"
             log_pipeline_run(conn, "ingest_fixtures", "OK", details)
             print(f"[fixtures] DONE: {details}")
             return {
