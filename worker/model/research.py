@@ -143,16 +143,25 @@ def validate_news_factors(
     return clean
 
 
+_GEMINI_CIRCUIT_OPEN = False
+
+
 def _call_gemini(
     match_ctx: dict[str, Any],
     news_items: list[dict[str, Any]],
 ) -> ResearchResult | None:
-    """Optional Gemini Flash structured JSON call (used automatically if GEMINI_API_KEY is set)."""
+    """Gemini 3 Flash-Lite structured JSON call with model fallback & quota circuit breaker."""
+    global _GEMINI_CIRCUIT_OPEN
+    if _GEMINI_CIRCUIT_OPEN:
+        return None
     api_key = os.environ.get("GEMINI_API_KEY", "").strip()
     if not api_key or not news_items:
         return None
-    model = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash").strip()
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
+    configured = os.environ.get("GEMINI_MODEL", "gemini-3.1-flash-lite").strip()
+    # Auto-upgrade deprecated gemini-2.5-flash to gemini-3.1-flash-lite
+    if configured == "gemini-2.5-flash":
+        configured = "gemini-3.1-flash-lite"
+    candidate_models = list(dict.fromkeys([configured, "gemini-3.1-flash-lite", "gemini-flash-lite-latest"]))
 
     compact_news = [
         {
@@ -172,8 +181,8 @@ def _call_gemini(
         "1. Jangan mengarang fakta di luar berita yang diberikan.\n"
         "2. Setiap faktor WAJIB menyertakan source_url persis seperti yang ada di daftar berita.\n"
         "3. Kembalikan JSON dengan field: factors (array max 4 item: team [home|away], direction [up|down], "
-        "category [injury|coach|morale|motivation|fatigue|tactical|other], summary [Bahasa Indonesia max 140 char], "
-        "impact [kecil|sedang|besar], source_name, source_url, source_date) dan conclusion_id (ringkasan isu 1-2 kalimat).\n"
+        "category [injury|coach|morale|motivation|fatigue|tactical|other], summary [Bahasa Indonesia jelas max 130 char, tanpa tanda kutip mentah], "
+        "impact [kecil|sedang|besar], source_name, source_url, source_date) dan conclusion_id (ringkasan isu 1 kalimat Bahasa Indonesia).\n"
         f"BERITA:\n{json.dumps(compact_news, ensure_ascii=False)}"
     )
 
@@ -186,13 +195,24 @@ def _call_gemini(
     }
 
     allowed_urls = {n["url"] for n in news_items}
-    for _ in range(2):
+    rate_limited = 0
+    for model_name in candidate_models:
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={api_key}"
         try:
-            r = httpx.post(url, json=payload, timeout=20.0)
+            r = httpx.post(url, json=payload, timeout=18.0)
+            if r.status_code == 429:
+                rate_limited += 1
+                if rate_limited >= 2:
+                    _GEMINI_CIRCUIT_OPEN = True
+                    return None
+                continue
             if r.status_code != 200:
                 continue
             data = r.json()
-            text = data["candidates"][0]["content"]["parts"][0]["text"]
+            parts = ((data.get("candidates") or [{}])[0].get("content") or {}).get("parts") or []
+            text = next((p["text"] for p in reversed(parts) if not p.get("thought") and "text" in p), "")
+            if not text:
+                continue
             parsed = json.loads(text)
             raw_list = [RawFactor(**item) for item in (parsed.get("factors") or [])[:4]]
             valid = validate_news_factors(raw_list, allowed_urls)
@@ -201,7 +221,7 @@ def _call_gemini(
                 factors=valid,
                 home_lambda_mult=hm,
                 away_lambda_mult=am,
-                conclusion_id=str(parsed.get("conclusion_id") or "")[:320],
+                conclusion_id=str(parsed.get("conclusion_id") or "")[:240],
                 used_llm=True,
             )
         except Exception:
@@ -215,10 +235,11 @@ def analyze_qualitative(
     away_news: list[dict[str, Any]],
     home_avail_names: set[str],
     away_avail_names: set[str],
+    allow_llm: bool = True,
 ) -> ResearchResult:
-    """Run Layer 2 research: Gemini API if key set, else deterministic NLP over whitelist news."""
+    """Run Layer 2 research: Gemini API if key set & allow_llm, else deterministic NLP over whitelist news."""
     combined_news = home_news[:5] + away_news[:5]
-    if os.environ.get("GEMINI_API_KEY", "").strip() and combined_news:
+    if allow_llm and os.environ.get("GEMINI_API_KEY", "").strip() and combined_news:
         gem = _call_gemini(match_ctx, combined_news)
         if gem is not None:
             return gem

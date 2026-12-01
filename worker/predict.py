@@ -507,13 +507,14 @@ def run(include_recent_finished: bool = True, force: bool = False) -> dict[str, 
             if rest_a is not None and 0 < rest_a < 3:
                 lam_a *= 0.96
 
-            # --- LAYER 2: Qualitative Research ---
+            # --- LAYER 2: Qualitative Research (use Gemini LLM only on upcoming/live matches to save quota!) ---
             qual = analyze_qualitative(
                 {"home_name": m["home_name"], "away_name": m["away_name"], "competition_name": comp_name},
                 home_news,
                 away_news,
                 {a["player_name"] for a in avail_h},
                 {a["player_name"] for a in avail_a},
+                allow_llm=(m["status"] != "FINISHED"),
             )
             lam_h *= qual.home_lambda_mult
             lam_a *= qual.away_lambda_mult
