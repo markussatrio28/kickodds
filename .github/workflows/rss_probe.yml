@@ -1,0 +1,39 @@
+name: Temporary RSS runner diagnosis
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install httpx
+      - name: Check canonical public feeds without credentials
+        run: |
+          python - <<'PY'
+          import httpx, xml.etree.ElementTree as ET
+          urls = [
+              'https://feeds.bbci.co.uk/sport/football/rss.xml',
+              'https://www.theguardian.com/football/rss',
+              'https://www.skysports.com/rss/12040',
+              'https://www.espn.com/espn/rss/soccer/news',
+              'https://www.espn.co.uk/espn/rss/football/news',
+              'https://www.espn.com/espn/rss/soccer/news?region=uk',
+          ]
+          with httpx.Client(headers={'User-Agent':'KickOdds/1.0 RSS reader'}, timeout=20, follow_redirects=True) as client:
+              for url in urls:
+                  try:
+                      r=client.get(url)
+                      try:
+                          root=ET.fromstring(r.content)
+                          items=len(root.findall('.//item'))
+                      except ET.ParseError:
+                          items=None
+                      print({'url':url,'status':r.status_code,'bytes':len(r.content),'items':items,'type':r.headers.get('content-type')},flush=True)
+                  except httpx.HTTPError as exc:
+                      print({'url':url,'error':type(exc).__name__},flush=True)
+          PY
