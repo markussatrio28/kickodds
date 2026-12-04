@@ -15,6 +15,7 @@ import {
   Users,
 } from "lucide-react";
 import { formatWibShortDate, formatWibTimestamp } from "@/lib/time";
+import { getPredictionPresentation } from "@/lib/prediction-presentation";
 import type { AvailabilityEntry, FormEntry, MatchDetail } from "@/lib/types";
 import { PitchView } from "./PitchView";
 import { ProbBar } from "./ProbBar";
@@ -35,12 +36,6 @@ const IMPACT_CLS: Record<string, string> = {
   besar: "bg-rose-500/15 text-rose-300 border-rose-500/30",
   sedang: "bg-amber-500/15 text-amber-300 border-amber-500/30",
   kecil: "bg-slate-800 text-slate-300 border-slate-700",
-};
-
-const CONF_CLS: Record<string, string> = {
-  Tinggi: "bg-emerald-500/15 text-emerald-300 border-emerald-500/30",
-  Sedang: "bg-sky-500/15 text-sky-300 border-sky-500/30",
-  Rendah: "bg-amber-500/15 text-amber-300 border-amber-500/30",
 };
 
 function FormCard({ teamName, entries }: { teamName: string; entries: FormEntry[] }) {
@@ -175,6 +170,7 @@ function AvailabilityList({ teamName, items }: { teamName: string; items: Availa
 export function MatchDetailTabs({ match }: { match: MatchDetail }) {
   const [activeTab, setActiveTab] = useState<TabId>("prediksi");
   const pred = match.prediction;
+  const presentation = getPredictionPresentation(pred);
   const tabsId = useId();
 
   return (
@@ -232,8 +228,8 @@ export function MatchDetailTabs({ match }: { match: MatchDetail }) {
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <h2 className="text-base font-bold text-white">Peluang Menang / Seri / Kalah</h2>
                     <div className="flex items-center gap-2">
-                      <span className={`rounded-full border px-2.5 py-0.5 text-xs font-semibold ${CONF_CLS[pred.confidence]}`}>
-                        Keyakinan {pred.confidence}
+                      <span className="rounded-full border border-slate-700 bg-slate-800 px-2.5 py-0.5 text-xs font-semibold text-slate-300">
+                        {presentation.confidenceLabel}
                       </span>
                       <span className="rounded-full border border-slate-700 bg-slate-800 px-2.5 py-0.5 text-[11px] font-medium text-slate-300">
                         Versi {pred.version === "LINEUP" ? "Lineup Resmi" : pred.version === "H1" ? "H-1" : "H-2"}
@@ -270,12 +266,10 @@ export function MatchDetailTabs({ match }: { match: MatchDetail }) {
                     <p className="text-xs font-bold uppercase tracking-wider text-sky-400 mb-1.5">
                       Kesimpulan Analisis
                     </p>
-                    <p className="text-sm leading-relaxed text-slate-200">{pred.conclusion}</p>
+                    <p className="text-sm leading-relaxed text-slate-200">{presentation.summary}</p>
                     <p className="mt-2 text-[11px] text-slate-400">
                       Diperbarui: {formatWibTimestamp(pred.created_at)} · Mesin:{" "}
-                      {pred.model_source === "dixon-coles+gemini"
-                        ? "Dixon-Coles + Elo + Riset Gemini AI"
-                        : "Dixon-Coles + Elo + Riset Berita Terverifikasi"}
+                      {pred.model_source}
                     </p>
                   </div>
                 </div>
@@ -293,7 +287,7 @@ export function MatchDetailTabs({ match }: { match: MatchDetail }) {
                           {pred.top_scores[0].score}
                         </p>
                         <p className="mt-1 text-xs text-slate-400">
-                          Probabilitas matriks: <strong className="text-sky-300">{pred.top_scores[0].prob}%</strong>
+                          Estimasi model matriks: <strong className="text-sky-300">{pred.top_scores[0].prob}%</strong>
                         </p>
                       </div>
                     )}
@@ -322,7 +316,7 @@ export function MatchDetailTabs({ match }: { match: MatchDetail }) {
                   {pred.ko_prob_home != null && pred.ko_prob_away != null && (
                     <div className="mt-4 pt-3 border-t border-slate-800">
                       <p className="text-[11px] font-semibold uppercase tracking-wider text-indigo-300 mb-2">
-                        Peluang Lolos Babak Berikutnya (Leg 2)
+                        Estimasi model lolos babak berikutnya (Leg 2)
                       </p>
                       <div className="flex items-center justify-between text-xs font-mono mb-1">
                         <span className="text-blue-400 font-bold">
@@ -430,7 +424,8 @@ export function MatchDetailTabs({ match }: { match: MatchDetail }) {
                         <tr>
                           <th className="py-2 pr-3">Versi</th>
                           <th className="py-2 pr-3">Waktu (WIB)</th>
-                          <th className="py-2 pr-3">1X2</th>
+                          <th className="py-2 pr-3">Estimasi model 1X2</th>
+                          <th className="py-2 pr-3">Validasi</th>
                           <th className="py-2">Skor</th>
                         </tr>
                       </thead>
@@ -442,6 +437,7 @@ export function MatchDetailTabs({ match }: { match: MatchDetail }) {
                             <td className="py-2 pr-3">
                               {ph.p_home}% / {ph.p_draw}% / {ph.p_away}%
                             </td>
+                            <td className="py-2 pr-3">{getPredictionPresentation(ph).confidenceLabel}</td>
                             <td className="py-2">{ph.top_scores[0]?.score ?? "-"}</td>
                           </tr>
                         ))}

@@ -1,0 +1,120 @@
+{
+  "schema_version": 1,
+  "numeric": {
+    "aggregate": null,
+    "base": {
+      "ap": [
+        -0.15380742707905648,
+        0.14919685448195563
+      ],
+      "away_form": {
+        "count": 5,
+        "ga_avg": 1.2,
+        "gf_avg": 0.8,
+        "last_date": "2026-11-29T14:05:00+00:00",
+        "pae": -0.4979580208080308,
+        "pts": 3,
+        "seq": "LDDDL",
+        "weighted_ga": 1.0804613372069747,
+        "weighted_gf": 0.9102228706610525,
+        "xg_against_avg": null,
+        "xg_for_avg": null
+      },
+      "ea": 1627.278420096677,
+      "eh": 1646.96273606085,
+      "home_adv": 0.2042077593010445,
+      "home_form": {
+        "count": 5,
+        "ga_avg": 0.2,
+        "gf_avg": 1.6,
+        "last_date": "2026-11-29T14:05:00+00:00",
+        "pae": 0.7444148294774954,
+        "pts": 12,
+        "seq": "WWLWW",
+        "weighted_ga": 0.15808421825594896,
+        "weighted_gf": 1.671436075935525,
+        "xg_against_avg": null,
+        "xg_for_avg": null
+      },
+      "hp": [
+        -0.05394282814039664,
+        -0.09488360541310954
+      ],
+      "intercept": 0.17926691342640347
+    },
+    "multipliers": [
+      [
+        1.0175,
+        0.965,
+        1.0,
+        1.0,
+        1.0
+      ],
+      [
+        0.9825,
+        1.035,
+        1.0,
+        1.0,
+        1.0
+      ]
+    ],
+    "rho": -0.09,
+    "temperature": 1.12
+  },
+  "conclusion": {
+    "away_form_pts": 3,
+    "away_name": "Fulham",
+    "away_rank": 17,
+    "comp_name": "Premier League",
+    "home_form_pts": 12,
+    "home_name": "Tottenham Hotspur",
+    "home_rank": 11,
+    "key_qual_note": null
+  },
+  "expected": {
+    "conclusion": "Tottenham Hotspur sedikit lebih diunggulkan di kandang melawan Fulham (39% vs 30%). Hal ini didukung oleh tren 5 laga terakhir (Tottenham Hotspur 12/15 poin vs Fulham 3/15 poin) serta posisi klasemen Premier League (#11 vs #17). Skor paling mungkin adalah 1-0 dengan tingkat keyakinan rendah.",
+    "confidence": "Rendah",
+    "knockout": [
+      null,
+      null
+    ],
+    "lambda_away": 1.0715844965539103,
+    "lambda_home": 1.3082128285758643,
+    "percentages": [
+      39,
+      31,
+      30
+    ],
+    "probabilities": [
+      0.3982687832294993,
+      0.3057370600035984,
+      0.2959941567669022
+    ],
+    "top_scores": [
+      {
+        "prob": 10.8,
+        "score": "1-0"
+      },
+      {
+        "prob": 14.3,
+        "score": "1-1"
+      },
+      {
+        "prob": 10.6,
+        "score": "0-0"
+      },
+      {
+        "prob": 8.6,
+        "score": "0-1"
+      },
+      {
+        "prob": 8.5,
+        "score": "2-1"
+      },
+      {
+        "prob": 7.9,
+        "score": "2-0"
+      }
+    ]
+  }
+}

@@ -259,16 +259,18 @@ def fit_dixon_coles_league(
         h_adv = params[-2]
         mu0 = params[-1]
 
-        log_lam = np.clip(mu0 + h_adv + att[h_idx] - defn[a_idx], -3.0, 2.5)
-        log_mu = np.clip(mu0 + att[a_idx] - defn[h_idx], -3.0, 2.5)
+        raw_log_lam = mu0 + h_adv + att[h_idx] - defn[a_idx]
+        raw_log_mu = mu0 + att[a_idx] - defn[h_idx]
+        log_lam = np.clip(raw_log_lam, -3.0, 2.5)
+        log_mu = np.clip(raw_log_mu, -3.0, 2.5)
         lam = np.exp(log_lam)
         mu = np.exp(log_mu)
 
         loss = float(np.sum(weights * (lam - hg * log_lam + mu - ag * log_mu)))
         loss += 0.5 * l2_reg * float(np.sum(att ** 2) + np.sum(defn ** 2))
 
-        d_lam = weights * (lam - hg)
-        d_mu = weights * (mu - ag)
+        d_lam = weights * (lam - hg) * ((raw_log_lam > -3.0) & (raw_log_lam < 2.5))
+        d_mu = weights * (mu - ag) * ((raw_log_mu > -3.0) & (raw_log_mu < 2.5))
 
         grad = np.zeros_like(params)
         np.add.at(grad[:n_teams], h_idx, d_lam)
@@ -282,6 +284,8 @@ def fit_dixon_coles_league(
         return loss, grad
 
     res = minimize(nll_and_grad, x0, jac=True, method="L-BFGS-B", options={"maxiter": 120})
+    if not res.success or not np.all(np.isfinite(res.x)) or not np.isfinite(res.fun):
+        raise RuntimeError(f"Dixon-Coles optimization failed: {res.message}")
     p = res.x
     att = p[:n_teams] - float(np.mean(p[:n_teams]))
     defn = p[n_teams : 2 * n_teams] - float(np.mean(p[n_teams : 2 * n_teams]))

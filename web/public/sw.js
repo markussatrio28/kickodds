@@ -1,4 +1,4 @@
-const CACHE_NAME = "kickodds-v2";
+const CACHE_NAME = "kickodds-v3";
 const SHELL_URLS = ["/", "/track-record", "/about", "/manifest.json", "/icon.svg"];
 
 self.addEventListener("install", (event) => {

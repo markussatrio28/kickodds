@@ -2,7 +2,8 @@
 
 import React from "react";
 import Link from "next/link";
-import { CheckCircle2, Flame, Moon, Star, XCircle } from "lucide-react";
+import { CheckCircle2, Moon, Star, XCircle } from "lucide-react";
+import { getPredictionPresentation } from "@/lib/prediction-presentation";
 import type { MatchListItem } from "@/lib/types";
 import { formatWibTime, isDiniHariWib } from "@/lib/time";
 import { CountryFlag } from "./CountryFlag";
@@ -34,6 +35,7 @@ export function MatchCard({
   const wibTime = formatWibTime(match.kickoff_utc);
   const st = STATUS_BADGE[match.status] ?? STATUS_BADGE.SCHEDULED;
   const pred = match.prediction;
+  const presentation = getPredictionPresentation(pred);
   const topScore = pred?.top_scores?.[0]?.score;
   const isFinishedOrLive = match.status === "FINISHED" || match.status === "LIVE";
 
@@ -86,13 +88,9 @@ export function MatchCard({
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
-          {pred?.confidence === "Tinggi" && !match.evaluation && (
-            <span
-              className="inline-flex items-center gap-0.5 rounded border border-emerald-500/30 bg-emerald-500/10 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-300"
-              title="Keyakinan Tinggi (Peluang ≥ 60%)"
-            >
-              <Flame className="h-2.5 w-2.5" />
-              Tinggi
+          {pred && (
+            <span className="rounded border border-slate-700 bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-300">
+              {presentation.confidenceLabel}
             </span>
           )}
           {match.evaluation && (

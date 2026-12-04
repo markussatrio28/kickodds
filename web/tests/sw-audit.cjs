@@ -5,6 +5,7 @@ const vm = require('node:vm');
 
 function worker(online = false) {
   const handlers = {};
+  const cacheNames = new Set(['kickodds-v1', 'kickodds-v2', 'kickodds-v3', 'other-app-v1']);
   const entries = new Map([['/', new Response('<html>offline</html>', { headers: { 'Content-Type': 'text/html' } })]]);
   const cache = {
     addAll: async (urls) => urls.forEach((url) => entries.set(url, new Response(url))),
@@ -14,10 +15,15 @@ function worker(online = false) {
   const fetch = async () => { if (!online) throw new TypeError('offline'); return new Response('network'); };
   vm.runInNewContext(readFileSync('public/sw.js', 'utf8'), {
     self: { location: { origin: 'https://kickodds.test' }, addEventListener: (type, fn) => { handlers[type] = fn; }, skipWaiting() {}, clients: { claim() {} } },
-    caches: { open: async () => cache, match: cache.match, keys: async () => [], delete: async () => true }, URL, fetch,
+    caches: { open: async () => cache, match: cache.match, keys: async () => [...cacheNames], delete: async key => cacheNames.delete(key) }, URL, fetch,
   });
   return {
-    entries,
+    entries, cacheNames,
+    async activate() {
+      let pending;
+      handlers.activate({ waitUntil: promise => { pending = promise; } });
+      await pending;
+    },
     async request(path, mode = 'cors', headers = {}) {
       let response;
       const pending = [];
@@ -28,6 +34,12 @@ function worker(online = false) {
     },
   };
 }
+
+test('activation evicts stale claims while keeping current and unrelated caches', async () => {
+  const sw = worker();
+  await sw.activate();
+  assert.deepEqual([...sw.cacheNames].sort(), ['kickodds-v3', 'other-app-v1']);
+});
 
 test('offline navigation gets shell, never JS/API/RSC requests', async () => {
   const sw = worker();

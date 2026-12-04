@@ -3,6 +3,7 @@ import { BarChart3, CheckCircle2, Target, TrendingUp, XCircle } from "lucide-rea
 import { CountryFlag } from "@/components/CountryFlag";
 import { COMP_MAP } from "@/lib/competitions";
 import { getBacktestResults, getEvaluatedMatches } from "@/lib/db";
+import { getPredictionPresentation } from "@/lib/prediction-presentation";
 import { formatWibShortDate } from "@/lib/time";
 
 export const revalidate = 300;
@@ -94,26 +95,18 @@ export default async function TrackRecordPage() {
           {tierBts.length > 0 && (
             <div className="rounded-2xl border border-slate-800 bg-[#111827] p-5">
               <h3 className="text-sm font-bold text-white mb-1">
-                Akurasi per Tingkat Keyakinan
+                Hasil historis per label arsip
               </h3>
               <p className="text-xs text-slate-400 mb-3.5">
-                Sepak bola punya banyak laga berimbang (35–50%). Pada laga berkeyakinan tinggi (peluang ≥ 60%), ketepatan model jauh lebih tinggi.
+                Label arsip belum terverifikasi; hasil historis bukan validasi keyakinan untuk model atau laga mendatang.
               </p>
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 {tierBts.map((t) => {
-                  const accent =
-                    t.season === "Tinggi"
-                      ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-300"
-                      : t.season === "Sedang"
-                      ? "border-sky-500/30 bg-sky-500/10 text-sky-300"
-                      : "border-amber-500/25 bg-amber-500/5 text-amber-300";
-                  const range =
-                    t.season === "Tinggi" ? "Peluang ≥ 60%" : t.season === "Sedang" ? "Peluang 45–59%" : "Peluang < 45%";
                   return (
-                    <div key={t.season} className={`rounded-xl border p-4 ${accent}`}>
+                    <div key={t.season} className="rounded-xl border border-slate-700 bg-slate-900/60 p-4 text-slate-300">
                       <div className="flex items-center justify-between text-xs font-semibold">
-                        <span>Keyakinan {t.season}</span>
-                        <span className="font-mono text-[11px] opacity-80">{range}</span>
+                        <span>Label arsip: {t.season}</span>
+                        <span className="font-mono text-[11px] opacity-80">{getPredictionPresentation().confidenceLabel}</span>
                       </div>
                       <p className="mt-2 font-mono text-2xl font-extrabold text-white">
                         {t.accuracy_1x2.toFixed(1)}%
@@ -256,7 +249,7 @@ export default async function TrackRecordPage() {
                     <th className="py-2 pr-3">Tanggal</th>
                     <th className="py-2 pr-3">Kompetisi</th>
                     <th className="py-2 pr-3">Pertandingan</th>
-                    <th className="py-2 px-2 text-center">Prediksi</th>
+                    <th className="py-2 px-2 text-center">Prediksi · estimasi model 1X2</th>
                     <th className="py-2 px-2 text-center">Hasil</th>
                     <th className="py-2 pl-2 text-right">Status</th>
                   </tr>
@@ -285,7 +278,8 @@ export default async function TrackRecordPage() {
                         {m.evaluation?.predicted_score}
                         {m.prediction && (
                           <span className="block text-[10px] text-slate-400">
-                            {m.prediction.p_home}/{m.prediction.p_draw}/{m.prediction.p_away}
+                            Estimasi model 1X2: {m.prediction.p_home}% / {m.prediction.p_draw}% / {m.prediction.p_away}%
+                            <span className="block">{getPredictionPresentation(m.prediction).confidenceLabel}</span>
                           </span>
                         )}
                       </td>
@@ -296,7 +290,7 @@ export default async function TrackRecordPage() {
                         {m.evaluation?.correct_1x2 ? (
                           <span className="inline-flex items-center gap-1 font-semibold text-emerald-400">
                             <CheckCircle2 className="h-3.5 w-3.5" />
-                            {m.evaluation.correct_score ? "Tepat Skor" : "Tepat"}
+                            {m.evaluation.correct_score ? "Tepat Skor" : "Tepat 1X2"}
                           </span>
                         ) : (
                           <span className="inline-flex items-center gap-1 font-semibold text-rose-400">

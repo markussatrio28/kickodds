@@ -14,7 +14,7 @@ def provenance():
     from importlib.metadata import version
     return {'python': platform.python_version(), 'packages': {name: version(name) for name in ('numpy', 'scipy', 'pydantic')}, 'predict_sha256': hashlib.sha256((root.parent / 'predict.py').read_bytes()).hexdigest(), 'code_sha256': {
         name: hashlib.sha256((root / name).read_bytes()).hexdigest()
-        for name in ('numeric.py', 'dixon_coles.py', 'elo.py', 'research.py', 'conclusion.py')
+        for name in ('numeric.py', 'dixon_coles.py', 'elo.py', 'research.py', 'conclusion.py', 'confidence.py')
     }}
 
 
@@ -142,16 +142,35 @@ def validate_snapshots(conn, split_utc):
             coverage['late_training_result'] += 1
 
     def metrics(records, temperature=None):
+        import math
         rows = []
+        tiers = {name: [] for name in ('Tinggi', 'Sedang', 'Rendah')}
         for _, artifact, actual, score in records:
             inputs = deepcopy(artifact['numeric'])
             if temperature is not None:
                 inputs['temperature'] = temperature
             out = predict_snapshot(inputs, artifact['conclusion'])
             probs = out['probabilities']
+            selected = dominant_1x2(*out['percentages'])
+            tiers[out['confidence']].append((probs['HDA'.index(selected)], selected == actual))
             rows.append((compute_log_loss(*probs, actual), compute_brier(*probs, actual),
-                         dominant_1x2(*out['percentages']) == actual, out['top_scores'][0]['score'] == score))
-        return dict(count=len(rows), log_loss=sum(r[0] for r in rows) / len(rows) if rows else None,
+                         selected == actual, out['top_scores'][0]['score'] == score))
+        tier_report = {}
+        for name, values in tiers.items():
+            n = len(values)
+            correct = sum(v[1] for v in values)
+            rate = correct/n if n else None
+            interval = None
+            if n:
+                z = 1.96
+                center = (rate + z*z/(2*n))/(1+z*z/n)
+                half = z*math.sqrt(rate*(1-rate)/n+z*z/(4*n*n))/(1+z*z/n)
+                interval = [max(0.,center-half), min(1.,center+half)]
+            tier_report[name] = dict(count=n, correct=correct, incorrect=n-correct,
+                                     coverage=n/len(rows) if rows else 0., accuracy=rate,
+                                     mean_probability=sum(v[0] for v in values)/n if n else None,
+                                     wilson_95=interval, reliability_established=False)
+        return dict(count=len(rows), confidence_tiers=tier_report, log_loss=sum(r[0] for r in rows) / len(rows) if rows else None,
                     brier=sum(r[1] for r in rows) / len(rows) if rows else None,
                     accuracy_1x2=sum(r[2] for r in rows) / len(rows) if rows else None,
                     accuracy_score=sum(r[3] for r in rows) / len(rows) if rows else None)

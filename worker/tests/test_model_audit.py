@@ -147,6 +147,53 @@ class ModelAuditTests(unittest.TestCase):
         self.conn.execute("INSERT INTO availability (team_id,player_name,type,importance,source,updated_at) VALUES ('home','Coach Name','injury','key','regex','2026-01-09')")
         self.assertEqual(self.upcoming_lambdas(), before)
 
+    def test_form_at_or_after_asof_never_enters_features_or_readiness(self):
+        from model.dixon_coles import LeagueDCParams
+        from model.elo import EloEngine
+        from model.replay_archive import load_artifact
+        elo = EloEngine()
+        elo.ratings.update(home=1900.0, away=1400.0)
+        dc = LeagueDCParams(['home', 'away'], {'home': .8, 'away': -.4}, {'home': .4, 'away': -.5}, .24, .15, -.075)
+        self.conn.execute("UPDATE matches SET status='SCHEDULED'")
+        for team in ('home', 'away'):
+            players = json.dumps([dict(name=f'{team}-{i}', starter=True) for i in range(11)])
+            self.conn.execute("INSERT INTO lineups (match_id,team_id,players,is_official,updated_at) VALUES ('target',?,?,1,'2026-01-10T18:00:00Z')", (team, players))
+
+        def add_form(team, ref, date):
+            self.conn.execute("INSERT INTO team_form (team_id,match_ref,match_date,opponent_name,is_home,gf,ga,result) VALUES (?,?,?,'opponent',1,9,0,'W')", (team, ref, date))
+
+        def snapshot():
+            self.assertEqual(self.run_predict('2026-01-10T19:00:00+00:00')['created'], 1)
+            row = self.conn.execute('SELECT * FROM predictions ORDER BY id DESC LIMIT 1').fetchone()
+            artifact = load_artifact(self.conn, row['id'])
+            assert artifact is not None
+            return artifact
+
+        with patch.object(predict, '_build_state_at_cutoff', return_value=(elo, {'EPL': dc})), \
+             patch('model.confidence.collect_evidence', return_value=dict(count=100, wins=85, mean_probability=.85)):
+            for past_dates in ([], ['2026-01-10T20:30:00+03:00', '2026-01-09T18:00:00Z',
+                                    '2026-01-08T18:00:00Z', '2026-01-07T18:00:00Z']):
+                with self.subTest(past_dates=past_dates):
+                    self.conn.execute('DELETE FROM team_form')
+                    for team in ('home', 'away'):
+                        for i, date in enumerate(past_dates):
+                            add_form(team, f'past-{i}', date)
+                    before = snapshot()
+                    for team in ('home', 'away'):
+                        for i, date in enumerate(['2026-01-10T19:30:00Z', '2026-01-10T12:30:00-07:00',
+                                                  '2026-01-10T19:00:00+00:00', '2026-01-10T12:00:00-07:00',
+                                                  '2026-01-10T19:45:00+00:00']):
+                            add_form(team, f'future-{i}', date)
+                    after = snapshot()
+                    for side in ('home', 'away'):
+                        rows = after['features'][side + '_form_rows']
+                        self.assertEqual({r['match_ref'] for r in rows}, {f'past-{i}' for i in range(len(past_dates))})
+                        self.assertEqual(after['numeric']['base'][side + '_form']['count'], len(past_dates))
+                    self.assertEqual(after['numeric'], before['numeric'])
+                    self.assertEqual(after['expected'], before['expected'])
+                    self.assertIs(after['numeric']['confidence_policy']['data_ready'], False)
+                    self.assertNotEqual(after['expected']['confidence'], 'Tinggi')
+
     def test_news_after_asof_cannot_change_prediction(self):
         before = self.upcoming_lambdas()
         self.conn.execute("INSERT INTO news (url,domain,source_name,title,published_at,team_ids) VALUES ('https://www.bbc.co.uk/story','bbc.co.uk','BBC','home injury crisis','2026-01-11T00:00:00Z','[\"home\"]')")
@@ -211,7 +258,8 @@ class ModelAuditTests(unittest.TestCase):
         self.upcoming_lambdas()
         sources = dict(self.conn.execute('SELECT id,model_source FROM predictions'))
         self.assertEqual(sources[old_id], 'dixon-coles+nlp')
-        self.assertTrue(sources[max(sources)].startswith('dixon-coles-v4'))
+        from model.numeric import MODEL_SOURCE
+        self.assertTrue(sources[max(sources)].startswith(MODEL_SOURCE))
 
 
 if __name__ == '__main__':

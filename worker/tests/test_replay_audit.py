@@ -170,6 +170,13 @@ class ReplayAuditTests(unittest.TestCase):
         self.assertIn('dc_by_comp', artifact['fitted_state'])
         self.assertIn('code_sha256', artifact['provenance'])
         self.assertIn('audit', artifact['qualitative'])
+        policy = artifact['numeric']['confidence_policy']
+        self.assertEqual(policy['version'], 1)
+        self.assertEqual(policy['cohort'], row['version'])
+        self.assertEqual(len(policy['fitted_teams']), 2)
+        self.assertFalse(policy['data_ready'])
+        self.assertNotEqual(row['confidence'], 'Tinggi')
+        self.assertTrue(row['model_source'].startswith('dixon-coles-v5'))
         self.assertTrue(replay_artifact(artifact)['verified'])
         output = artifact['expected']
         self.assertEqual(output['percentages'], [row['p_home'], row['p_draw'], row['p_away']])
@@ -303,6 +310,36 @@ class ReplayAuditTests(unittest.TestCase):
             self.assertEqual(report['temperature_fit']['status'], 'no_training_history')
             self.assertIsNone(report['holdout']['fitted'])
             self.assertEqual(db.read_bytes(), before)
+
+    def test_literal_production_v4_archive_replays_unchanged(self):
+        from model.replay_archive import replay_artifact
+        for name in ('v4_snapshot.json', 'v4_high_snapshot.json'):
+            artifact = json.loads((Path(__file__).parent / 'fixtures' / name).read_text(encoding='utf-8'))
+            self.assertTrue(replay_artifact(artifact)['verified'], name)
+
+    def test_validation_reports_confidence_support_errors_and_uncertainty(self):
+        from model.replay_archive import validate_snapshots
+        conn = self.replay_fixture()
+        report = validate_snapshots(conn, '2026-01-10T00:00:00Z')
+        tier = report['holdout']['archived']['confidence_tiers']['Tinggi']
+        self.assertEqual((tier['count'], tier['correct'], tier['incorrect']), (1, 1, 0))
+        self.assertEqual(tier['coverage'], 1.0)
+        self.assertGreater(tier['wilson_95'][1], tier['wilson_95'][0])
+        self.assertFalse(tier['reliability_established'])
+        self.assertIsNone(report['training']['archived']['confidence_tiers']['Tinggi']['accuracy'])
+
+    def test_evidence_policy_preserves_legacy_replay_but_caps_new_snapshots(self):
+        from model.numeric import predict_snapshot
+        from model.replay_archive import load_artifact, replay_artifact
+        conn = self.replay_fixture()
+        artifact = load_artifact(conn, 1)
+        self.assertEqual(artifact['expected']['confidence'], 'Tinggi')
+        self.assertTrue(replay_artifact(artifact)['verified'])
+        artifact['numeric']['confidence_policy'] = dict(version=1, data_ready=False, evidence=None)
+        output = predict_snapshot(artifact['numeric'], artifact['conclusion'])
+        self.assertEqual(output['confidence'], 'Sedang')
+        self.assertEqual(output['probabilities'], artifact['expected']['probabilities'])
+        self.assertNotIn('keyakinan tinggi', output['conclusion'])
 
     def test_non_dict_replay_artifacts_return_structured_failure(self):
         from model.replay_archive import replay_artifact

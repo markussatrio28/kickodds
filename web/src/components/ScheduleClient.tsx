@@ -2,7 +2,7 @@
 
 import React, { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
-import { CalendarDays, ChevronDown, ChevronRight, Flame, Search, Star, X } from "lucide-react";
+import { CalendarDays, ChevronDown, ChevronRight, Search, Star, X } from "lucide-react";
 import { COMP_MAP, COMPETITIONS } from "@/lib/competitions";
 import { formatWibFullDate, getRelativeWibDayLabel, getWibDateKey } from "@/lib/time";
 import type { MatchListItem } from "@/lib/types";
@@ -22,7 +22,6 @@ export function ScheduleClient({ matches, todayWibKey }: ScheduleClientProps) {
   const [selectedComps, setSelectedComps] = useState<string[]>([]);
   const [favTeams, setFavTeams] = useState<string[]>([]);
   const [onlyFavs, setOnlyFavs] = useState(false);
-  const [onlyHighConf, setOnlyHighConf] = useState(false);
   const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
   const [search, setSearch] = useState("");
   const [hydrated, setHydrated] = useState(false);
@@ -98,14 +97,13 @@ export function ScheduleClient({ matches, todayWibKey }: ScheduleClientProps) {
     return dateFilteredMatches.filter((m) => {
       if (selectedComps.length > 0 && !selectedComps.includes(m.competition_code)) return false;
       if (onlyFavs && !favTeams.includes(m.home.id) && !favTeams.includes(m.away.id)) return false;
-      if (onlyHighConf && m.prediction?.confidence !== "Tinggi") return false;
       if (q) {
         const hay = `${m.home.name} ${m.home.short_name} ${m.home.abbreviation} ${m.away.name} ${m.away.short_name} ${m.away.abbreviation} ${m.competition_name} ${m.competition_code}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
     });
-  }, [dateFilteredMatches, selectedComps, onlyFavs, favTeams, onlyHighConf, search]);
+  }, [dateFilteredMatches, selectedComps, onlyFavs, favTeams, search]);
 
   // Group by WIB Date -> Competition (sorted by competition sort_order)
   const groupedSchedule = useMemo(() => {
@@ -144,11 +142,10 @@ export function ScheduleClient({ matches, todayWibKey }: ScheduleClientProps) {
   const resetFilters = () => {
     setSelectedComps([]);
     setOnlyFavs(false);
-    setOnlyHighConf(false);
     setSearch("");
   };
 
-  const hasActiveFilters = selectedComps.length > 0 || onlyFavs || onlyHighConf || Boolean(search.trim());
+  const hasActiveFilters = selectedComps.length > 0 || onlyFavs || Boolean(search.trim());
 
   return (
     <div className="space-y-4">
@@ -209,19 +206,12 @@ export function ScheduleClient({ matches, todayWibKey }: ScheduleClientProps) {
         {/* Competition Chips + Quick Smart Filters + Search */}
         <div className="flex flex-col lg:flex-row gap-2.5 lg:items-center lg:justify-between pt-1 border-t border-slate-800/70">
           <div className="flex flex-wrap items-center gap-1.5">
-            {/* High-Confidence Quick Toggle */}
             <button
               type="button"
-              aria-pressed={onlyHighConf}
-              onClick={() => setOnlyHighConf((v) => !v)}
-              className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-semibold transition-colors ${
-                onlyHighConf
-                  ? "bg-emerald-500/20 text-emerald-200 border-emerald-400/60"
-                  : "bg-slate-900/70 text-slate-300 border-slate-800 hover:border-slate-600"
-              }`}
+              disabled
+              className="rounded-lg border border-slate-800 bg-slate-900/70 px-2.5 py-1 text-xs text-slate-400"
             >
-              <Flame className="h-3.5 w-3.5 text-emerald-400" />
-              Keyakinan Tinggi
+              Keyakinan Tinggi (belum tersedia)
             </button>
 
             {/* Favorites Quick Toggle */}
@@ -306,7 +296,6 @@ export function ScheduleClient({ matches, todayWibKey }: ScheduleClientProps) {
       <div className="flex items-center justify-between px-1 text-xs text-slate-400">
         <span>
           Menampilkan <strong className="font-mono text-slate-200">{filteredMatches.length}</strong> pertandingan
-          {onlyHighConf ? " berkeyakinan tinggi (≥ 60%)" : ""}
           {onlyFavs ? " dari tim favorit Anda" : ""}
         </span>
         <span className="text-[11px] text-slate-400 hidden sm:inline">

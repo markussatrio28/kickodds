@@ -377,15 +377,15 @@ def run(include_recent_finished: bool = True, force: bool = False) -> dict[str, 
             home_form_rows = [
                 dict(r)
                 for r in conn.execute(
-                    "SELECT * FROM team_form WHERE team_id=? AND match_date < ? ORDER BY match_date DESC LIMIT 5",
-                    (m["home_id"], m["kickoff_utc"]),
+                    "SELECT * FROM team_form WHERE team_id=? AND julianday(match_date) < julianday(?) ORDER BY julianday(match_date) DESC LIMIT 5",
+                    (m["home_id"], as_of.isoformat()),
                 ).fetchall()
             ]
             away_form_rows = [
                 dict(r)
                 for r in conn.execute(
-                    "SELECT * FROM team_form WHERE team_id=? AND match_date < ? ORDER BY match_date DESC LIMIT 5",
-                    (m["away_id"], m["kickoff_utc"]),
+                    "SELECT * FROM team_form WHERE team_id=? AND julianday(match_date) < julianday(?) ORDER BY julianday(match_date) DESC LIMIT 5",
+                    (m["away_id"], as_of.isoformat()),
                 ).fetchall()
             ]
             hf = _form_stats(home_form_rows, True, eh, elo_cur.ratings)
@@ -522,7 +522,20 @@ def run(include_recent_finished: bool = True, force: bool = False) -> dict[str, 
                 home_rank=st_h['rank'] if st_h else None, away_rank=st_a['rank'] if st_a else None,
                 key_qual_note=_clean_qual_note(qual.factors[0].summary) if qual.factors else None,
             )
+            from model.confidence import collect_evidence, data_ready
+            # ponytail: official starters + fitted teams + full form; no unverified injury signal.
+            lineup_rows = conn.execute('SELECT * FROM lineups WHERE match_id=?', (mid,)).fetchall()
+            ready = data_ready(lineup_rows, [m['home_id'], m['away_id']], as_of.isoformat(),
+                               [hf['count'], af['count']], [hp is not None, ap is not None])
+            numeric_inputs['confidence_policy'] = dict(version=1, data_ready=ready, evidence=None,
+                                                       fitted_teams=[hk, ak], cohort=version)
             output = predict_snapshot(numeric_inputs, conclusion_context)
+            if ready and max(output['percentages']) >= 70:
+                numeric_inputs['confidence_policy']['evidence'] = collect_evidence(
+                    conn, as_of.isoformat(), comp_code,
+                    MODEL_SOURCE + ('+gemini' if qual.used_llm else '+nlp'), max(output['percentages']),
+                    cohort=version, temperature=numeric_inputs['temperature'])
+                output = predict_snapshot(numeric_inputs, conclusion_context)
             lam_h, lam_a = output['lambda_home'], output['lambda_away']
             p_home, p_draw, p_away = output['percentages']
             top_scores, conf = output['top_scores'], output['confidence']

@@ -103,7 +103,7 @@ export default async function MatchDetailPage({
                     {match.evaluation.correct_1x2 ? (
                       <>
                         <CheckCircle2 className="h-4 w-4" />
-                        Prediksi Tepat ({match.evaluation.predicted_score})
+                        {match.evaluation.correct_score ? "Tepat Skor" : "Tepat 1X2; skor meleset"} ({match.evaluation.predicted_score})
                       </>
                     ) : (
                       <>

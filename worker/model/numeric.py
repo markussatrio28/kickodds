@@ -6,7 +6,7 @@ from typing import Any
 from model.dixon_coles import DEFAULT_CALIBRATION_TEMP, matrix_to_1x2, score_matrix
 from model.elo import elo_to_lambda_shift
 
-MODEL_SOURCE = 'dixon-coles-v4'
+MODEL_SOURCE = 'dixon-coles-v5'
 
 
 def base_lambdas(eh, ea, hp, ap, intercept, home_adv, home_form, away_form):
@@ -55,7 +55,14 @@ def predict_snapshot(inputs: dict[str, Any], conclusion_context: dict[str, Any])
     lam, mu, mat, probabilities = finish_prediction(lam, mu, inputs['rho'], inputs['temperature'])
     percentages = round_1x2_to_100(*probabilities)
     scores = extract_top_scores(mat, *percentages, top_k=6)
-    confidence = confidence_label(*percentages)
+    policy = inputs.get('confidence_policy')
+    if policy is None:
+        confidence = confidence_label(*percentages)  # Legacy immutable archives retain their exact output.
+    else:
+        from model.confidence import confidence_label as evidence_confidence
+        if policy['version'] != 1:
+            raise ValueError('unsupported confidence policy')
+        confidence = evidence_confidence(list(percentages), data_ready=policy['data_ready'], evidence=policy['evidence'])
     aggregate = inputs.get('aggregate')
     knockout = list(simulate_knockout_progression(mat, aggregate[0], aggregate[1], lam, mu)) if aggregate is not None else [None, None]
     conclusion = build_consistent_conclusion_id(

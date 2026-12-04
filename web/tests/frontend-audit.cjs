@@ -54,10 +54,10 @@ test('date filters are native pressed buttons, not incomplete ARIA tabs', () => 
   const upcoming = elements(tree, (node) => node.type === 'button' && text(node).includes('Mendatang'))[0];
   assert.equal(upcoming.props['aria-pressed'], true);
   const high = elements(tree, (node) => node.type === 'button' && text(node).includes('Keyakinan Tinggi'))[0];
-  assert.equal(high.props['aria-pressed'], false);
-  high.props.onClick();
-  const next = elements(component.render(), (node) => node.type === 'button' && text(node).includes('Keyakinan Tinggi'))[0];
-  assert.equal(next.props['aria-pressed'], true);
+  assert.equal(high.props.disabled, true);
+  assert.match(text(high), /belum tersedia/i);
+  assert.equal(high.props.onClick, undefined);
+  assert.equal(high.props['aria-pressed'], undefined);
 });
 
 test('postponed countdown shows explicit status, never time remaining', () => {

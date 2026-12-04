@@ -23,8 +23,10 @@ export function ProbBar({
   return (
     <div
       className="w-full"
-      aria-label={`Peluang: ${homeLabel} ${pHome}%, Seri ${pDraw}%, ${awayLabel} ${pAway}%`}
+      role="group"
+      aria-label={`Estimasi model: ${homeLabel} ${pHome}%, Seri ${pDraw}%, ${awayLabel} ${pAway}%`}
     >
+      <p className="mb-1 text-[10px] text-slate-400">Estimasi model · bukan tingkat keberhasilan teramati</p>
       <div className={`grid grid-cols-3 items-center ${compact ? "text-[11px] mb-1.5" : "text-xs sm:text-sm mb-2"}`}>
         <div className="flex items-center gap-1.5 min-w-0">
           <span className="h-2 w-2 rounded-sm bg-blue-500 shrink-0" />

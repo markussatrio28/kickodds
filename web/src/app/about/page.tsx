@@ -84,8 +84,7 @@ export default function AboutPage() {
           Prinsip Non-Taruhan & Disclaimer
         </h2>
         <p className="text-xs sm:text-sm text-slate-200 leading-relaxed">
-          Sepak bola bersifat probabilistik — tim dengan peluang 70% tetap akan gagal menang sekitar 3
-          kali dari setiap 10 pertandingan. KickOdds dibuat <strong>murni sebagai alat analisis dan
+          Persentase adalah estimasi model, bukan tingkat keberhasilan teramati. Keyakinan model belum terverifikasi. KickOdds dibuat <strong>murni sebagai alat analisis dan
           hiburan</strong>, tidak menampilkan odds bandar, tidak memiliki afiliasi taruhan, dan tidak
           memberikan jaminan hasil.
         </p>

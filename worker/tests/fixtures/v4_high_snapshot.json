@@ -1,0 +1,119 @@
+{
+  "schema_version": 1,
+  "numeric": {
+    "aggregate": null,
+    "base": {
+      "ap": [
+        -0.08682181553479772,
+        0.08180402129598799
+      ],
+      "away_form": {
+        "count": 5,
+        "ga_avg": 1.6,
+        "gf_avg": 2.8,
+        "last_date": "2026-11-28T14:30:00+00:00",
+        "pae": -0.09211270945815282,
+        "pts": 8,
+        "seq": "WLWDD",
+        "weighted_ga": 1.5923916857545672,
+        "weighted_gf": 2.3318088101157555,
+        "xg_against_avg": null,
+        "xg_for_avg": null
+      },
+      "ea": 1569.7433062226164,
+      "eh": 1867.0901096691205,
+      "home_adv": 0.24564546522163044,
+      "home_form": {
+        "count": 5,
+        "ga_avg": 1.0,
+        "gf_avg": 2.0,
+        "last_date": "2026-12-01T19:45:00+00:00",
+        "pae": -0.8996851249266274,
+        "pts": 8,
+        "seq": "WDLDW",
+        "weighted_ga": 1.1443557022739228,
+        "weighted_gf": 2.1512736067066744,
+        "xg_against_avg": 2.06,
+        "xg_for_avg": 5.5
+      },
+      "hp": [
+        0.8240205043640998,
+        0.34662423230302075
+      ],
+      "intercept": 0.25588601866726307
+    },
+    "multipliers": [
+      [
+        1.0272727272727273,
+        1.0,
+        1.0,
+        0.96,
+        1.0
+      ],
+      [
+        0.9727272727272728,
+        1.0,
+        1.0,
+        1.0
+      ]
+    ],
+    "rho": -0.06,
+    "temperature": 1.12
+  },
+  "conclusion": {
+    "away_form_pts": 8,
+    "away_name": "SC Paderborn 07",
+    "away_rank": 11,
+    "comp_name": "Bundesliga",
+    "home_form_pts": 8,
+    "home_name": "Bayern Munich",
+    "home_rank": 2,
+    "key_qual_note": null
+  },
+  "expected": {
+    "conclusion": "Bayern Munich diunggulkan kuat meraih kemenangan kandang atas SC Paderborn 07 (75%). Hal ini didukung oleh tren 5 laga terakhir (Bayern Munich 8/15 poin vs SC Paderborn 07 8/15 poin) serta posisi klasemen Bundesliga (#2 vs #11). Skor paling mungkin adalah 2-0 dengan tingkat keyakinan tinggi.",
+    "confidence": "Tinggi",
+    "knockout": [
+      null,
+      null
+    ],
+    "lambda_away": 0.8159312383334492,
+    "lambda_home": 2.870474758964118,
+    "percentages": [
+      75,
+      16,
+      9
+    ],
+    "probabilities": [
+      0.7529352400917476,
+      0.15600498371436444,
+      0.0910597761938879
+    ],
+    "top_scores": [
+      {
+        "prob": 10.3,
+        "score": "2-0"
+      },
+      {
+        "prob": 9.9,
+        "score": "3-0"
+      },
+      {
+        "prob": 8.4,
+        "score": "2-1"
+      },
+      {
+        "prob": 8.1,
+        "score": "3-1"
+      },
+      {
+        "prob": 7.1,
+        "score": "4-0"
+      },
+      {
+        "prob": 6.8,
+        "score": "1-0"
+      }
+    ]
+  }
+}

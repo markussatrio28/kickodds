@@ -1,7 +1,8 @@
 import Link from "next/link";
-import { ArrowRight, BarChart3, Clock, Flame } from "lucide-react";
+import { ArrowRight, BarChart3, Clock } from "lucide-react";
 import { ScheduleClient } from "@/components/ScheduleClient";
 import { getAllMatches, getBacktestResults, getLatestPipelineSync } from "@/lib/db";
+import { getPredictionPresentation } from "@/lib/prediction-presentation";
 import { formatWibTimestamp, getWibDateKey } from "@/lib/time";
 
 export const revalidate = 300;
@@ -14,12 +15,11 @@ export default async function HomePage() {
   ]);
   const todayWibKey = getWibDateKey(new Date());
   const overallBt = backtests.find((b) => b.competition_code === "ALL");
-  const highTierBt = backtests.find((b) => b.competition_code === "CONF" && b.season === "Tinggi");
 
   const upcomingMatches = matches.filter(
     (m) => m.status === "LIVE" || ((m.status === "SCHEDULED" || m.status === "LINEUP_READY") && getWibDateKey(m.kickoff_utc) >= todayWibKey)
   );
-  const highConfUpcoming = upcomingMatches.filter((m) => m.prediction?.confidence === "Tinggi").length;
+  const highConfUpcoming = upcomingMatches.filter((m) => getPredictionPresentation(m.prediction).highConfidence).length;
 
   return (
     <div className="space-y-5">
@@ -44,16 +44,12 @@ export default async function HomePage() {
               </p>
             </div>
 
-            <div className="rounded-lg border border-emerald-500/25 bg-emerald-500/10 px-3 py-2">
-              <p className="text-[10px] uppercase tracking-wider text-emerald-300 flex items-center gap-1">
-                <Flame className="h-3 w-3" /> Unggulan Kuat
+            <div className="rounded-lg border border-slate-800 bg-slate-900/80 px-3 py-2">
+              <p className="text-[10px] uppercase tracking-wider text-slate-400">Keyakinan terverifikasi</p>
+              <p className="font-mono text-base sm:text-lg font-extrabold text-slate-300 tabular-nums">
+                {highConfUpcoming} <span className="text-[11px] font-normal">laga</span>
               </p>
-              <p className="font-mono text-base sm:text-lg font-extrabold text-emerald-300 tabular-nums">
-                {highConfUpcoming}{" "}
-                <span className="text-[11px] font-normal text-slate-300">
-                  {highTierBt ? `(${highTierBt.accuracy_1x2.toFixed(0)}% baseline domestik)` : "laga"}
-                </span>
-              </p>
+              <p className="text-[10px] text-slate-400">Belum terverifikasi</p>
             </div>
 
             {overallBt && (
