@@ -25,6 +25,12 @@ class WorkflowSafetyTests(unittest.TestCase):
             self.assertIn(command, source)
         self.assertNotIn('secrets.', source)
 
+    def test_job_env_does_not_use_step_only_runner_context(self):
+        source = (ROOT / '.github/workflows/quality.yml').read_text(encoding='utf-8')
+        job_setup = source.split('    steps:', 1)[0]
+        self.assertNotIn('${{ runner.', job_setup)
+        self.assertIn('KICKODDS_DB_PATH: /tmp/kickodds-tests.db', job_setup)
+
 
 if __name__ == '__main__':
     unittest.main()
