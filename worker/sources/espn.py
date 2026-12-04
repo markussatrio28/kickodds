@@ -106,11 +106,13 @@ class EspnClient:
     def _get(self, url: str) -> dict[str, Any] | None:
         try:
             r = self.client.get(url)
-            if r.status_code == 200:
-                return r.json()
-        except Exception:
-            return None
-        return None
+            r.raise_for_status()
+            data = r.json()
+            if not isinstance(data, dict):
+                raise ValueError("expected JSON object")
+            return data
+        except (httpx.HTTPError, ValueError) as exc:
+            raise RuntimeError(f"ESPN source failed: {url}") from exc
 
     def fetch_scoreboard_window(
         self,
@@ -134,8 +136,8 @@ class EspnClient:
             day = today_wib + timedelta(days=offset)
             dstr = day.strftime("%Y%m%d")
             data = self._get(f"{BASE}/site/v2/sports/soccer/{slug}/scoreboard?dates={dstr}")
-            if not data:
-                continue
+            if not data or not isinstance(data.get("events"), list):
+                raise RuntimeError(f"ESPN incomplete scoreboard: {comp_code}/{dstr}")
             season_year = str((data.get("season") or {}).get("year") or today_wib.year)
             season_str = f"{season_year}-{str(int(season_year) + 1)[-2:]}" if season_year.isdigit() else season_year
 
@@ -209,8 +211,8 @@ class EspnClient:
         comp = COMP_BY_CODE[comp_code]
         slug = comp["espn_slug"]
         data = self._get(f"{BASE}/v2/sports/soccer/{slug}/standings")
-        if not data:
-            return [], []
+        if not data or not ("children" in data or "standings" in data):
+            raise RuntimeError(f"ESPN incomplete standings: {comp_code}")
 
         season_year = str((data.get("season") or {}).get("year") or utc_now().year)
         season_str = f"{season_year}-{str(int(season_year) + 1)[-2:]}" if season_year.isdigit() else season_year
@@ -271,7 +273,7 @@ class EspnClient:
         """Fetch detailed match summary: form (last 5), rosters/lineups, venue/referee, H2H, news."""
         data = self._get(f"{BASE}/site/v2/sports/soccer/{espn_slug}/summary?event={espn_event_id}")
         if not data:
-            return None
+            raise RuntimeError(f"ESPN incomplete summary: {espn_event_id}")
 
         # Explicitly ignore betting/odds blocks
         data.pop("odds", None)
@@ -388,7 +390,10 @@ class EspnClient:
                     }
                 )
 
-        # H2H
+        # Missing target kickoff cannot establish safe historical ordering.
+        header = data.get("header") or {}
+        target_comps = header.get("competitions") or []
+        target_date = (target_comps[0].get("date") if target_comps else None) or header.get("date")
         for hblock in data.get("headToHeadGames") or []:
             for ev in (hblock.get("events") or [])[:6]:
                 hs = ev.get("homeTeamScore")
@@ -397,9 +402,23 @@ class EspnClient:
                     continue
                 home_name = (ev.get("homeTeam") or {}).get("displayName") or ev.get("homeTeamName") or "Home"
                 away_name = (ev.get("awayTeam") or {}).get("displayName") or ev.get("awayTeamName") or "Away"
+                raw_date = ev.get("gameDate")
+                if str(ev.get("id")) == str(espn_event_id) or not raw_date or not target_date:
+                    continue
+                try:
+                    cutoff = datetime.fromisoformat(target_date.replace("Z", "+00:00"))
+                    past = datetime.fromisoformat(raw_date.replace("Z", "+00:00"))
+                    if len(raw_date) == 10:
+                        if past.date() >= cutoff.date():
+                            continue
+                    elif past.tzinfo is None or past >= cutoff:
+                        continue
+                except (ValueError, TypeError):
+                    continue
                 out["h2h"].append(
                     {
-                        "past_date": _parse_iso_utc(ev.get("gameDate")),
+                        "event_id": str(ev.get("id") or ""),
+                        "past_date": raw_date if len(raw_date) == 10 else past.astimezone(timezone.utc).isoformat(),
                         "competition_name": ev.get("leagueAbbreviation") or ev.get("leagueName") or "",
                         "home_team": home_name,
                         "away_team": away_name,
@@ -408,29 +427,7 @@ class EspnClient:
                     }
                 )
 
-        # Injuries (if ESPN populates them)
-        for iblock in data.get("injuries") or []:
-            t_raw = iblock.get("team") or {}
-            tid = f"espn_{t_raw.get('id')}" if t_raw.get("id") else None
-            if not tid:
-                continue
-            for inj in iblock.get("injuries") or []:
-                ath = inj.get("athlete") or {}
-                status_txt = (inj.get("status") or "").lower()
-                itype = "doubtful" if ("doubt" in status_txt or "question" in status_txt) else (
-                    "suspension" if "suspend" in status_txt else "injury"
-                )
-                out["injuries"].append(
-                    {
-                        "team_id": tid,
-                        "player_name": ath.get("displayName") or "Unknown",
-                        "type": itype,
-                        "detail": inj.get("shortComment") or inj.get("longComment") or inj.get("status") or "",
-                        "importance": "starter",
-                        "source": "ESPN FC",
-                        "source_url": f"https://www.espn.com/soccer/match/_/gameId/{espn_event_id}",
-                    }
-                )
+        # Summary injuries lack verified effective dates and roster reconciliation.
 
         # Match / League news attached to summary
         news_obj = data.get("news")
@@ -452,8 +449,8 @@ class EspnClient:
     def fetch_league_news(self, comp_code: str) -> list[dict[str, Any]]:
         comp = COMP_BY_CODE[comp_code]
         data = self._get(f"{BASE}/site/v2/sports/soccer/{comp['espn_slug']}/news?limit=25")
-        if not data:
-            return []
+        if not data or not isinstance(data.get("articles"), list):
+            raise RuntimeError(f"ESPN incomplete news: {comp_code}")
         articles = []
         for art in data.get("articles") or []:
             href = ((art.get("links") or {}).get("web") or {}).get("href")
@@ -569,6 +566,7 @@ class EspnClient:
                             {
                                 "id": str(ev.get("id")),
                                 "date": _parse_iso_utc(ev.get("date"))[:10],
+                                "kickoff_utc": _parse_iso_utc(ev.get("date")) if ev.get("date") and len(ev["date"]) > 10 else None,
                                 "season": "2025-26" if ym < "202607" else "2026-27",
                                 "home": ht_name,
                                 "away": at_name,
@@ -588,6 +586,8 @@ class EspnClient:
                     seen_ids.add(eid)
                     results.append(
                         {
+                            "id": str(item["id"]),
+                            "kickoff_utc": item.get("kickoff_utc"),
                             "competition_code": code,
                             "season": item["season"],
                             "date": item["date"],

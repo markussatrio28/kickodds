@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import re
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import timedelta
 from typing import Any
@@ -13,72 +12,9 @@ from db import get_conn, init_db, log_pipeline_run
 from sources.espn import EspnClient
 from sources.rss import fetch_rss_articles, tag_article_teams
 
-INJURY_KW = re.compile(
-    r"\b(injur\w*|hamstring|knee|ankle|acl|groin|calf|muscle|sidelined|ruled out|misses|miss the|out for|fracture|surgery|fitness|doubt\w*|suspend\w*|ban(?:ned)?|red card)\b",
-    re.IGNORECASE,
-)
-
-
-def _extract_availability_from_news(
-    conn,
-    article: dict[str, Any],
-    team_ids: list[str],
-) -> int:
-    """Extract structured player availability notices from trusted injury/suspension headlines."""
-    text = f"{article['title']}. {article.get('summary') or ''}"
-    if not INJURY_KW.search(text) or not team_ids:
-        return 0
-
-    low = text.lower()
-    atype = "suspension" if re.search(r"\b(suspend\w*|ban(?:ned)?|red card)\b", low) else (
-        "doubtful" if re.search(r"\b(doubt\w*|fitness test|race against time|late check|uncertain)\b", low) else "injury"
-    )
-    # Try to capture capitalized player name (Two words, avoiding club/common words)
-    stop_starts = {
-        "Premier", "Champions", "Europa", "Conference", "Bundesliga", "Serie", "Ligue",
-        "La", "Real", "Manchester", "Arsenal", "Chelsea", "Liverpool", "Tottenham",
-        "Newcastle", "Aston", "West", "Crystal", "Nottingham", "Bayern", "Borussia",
-        "Bayer", "Inter", "Juventus", "Napoli", "Atletico", "Barcelona", "Paris",
-        "Why", "How", "What", "Watch", "Live", "Transfer", "Injury", "Team", "News",
-        "Report", "Update", "Manager", "Boss", "Coach", "England", "Spain", "France",
-        "Germany", "Italy", "UEFA", "FIFA", "BBC", "Sky", "ESPN", "The", "After",
-    }
-    candidates = re.findall(r"\b([A-Z][a-z'\-]+ [A-Z][a-z'\-]+)\b", article["title"])
-    player_name = None
-    for cand in candidates:
-        first = cand.split()[0]
-        if first not in stop_starts and len(cand) <= 32:
-            player_name = cand
-            break
-    if not player_name:
-        return 0
-
-    now = utc_now().isoformat()
-    saved = 0
-    for tid in team_ids[:1]:
-        conn.execute(
-            """
-            INSERT INTO availability (team_id, player_name, type, detail, importance, source, source_url, updated_at)
-            VALUES (?, ?, ?, ?, 'key', ?, ?, ?)
-            ON CONFLICT(team_id, player_name) DO UPDATE SET
-              type=excluded.type,
-              detail=excluded.detail,
-              source=excluded.source,
-              source_url=excluded.source_url,
-              updated_at=excluded.updated_at
-            """,
-            (
-                tid,
-                player_name,
-                atype,
-                article["title"][:160],
-                article["source_name"],
-                article["url"],
-                now,
-            ),
-        )
-        saved += 1
-    return saved
+def _extract_availability_from_news(conn, article: dict[str, Any], team_ids: list[str]) -> int:
+    # ponytail: news has no verified roster/status; add structured snapshots before enabling writes.
+    return 0
 
 
 def _fetch_predicted_lineup_task(espn_slug: str, team_espn_id: str, match_id: str) -> tuple[str, dict[str, Any] | None]:
@@ -94,7 +30,7 @@ def refresh_lineups(only_imminent: bool = False) -> int:
     now = utc_now()
     with get_conn() as conn:
         if only_imminent:
-            lo = (now - timedelta(minutes=10)).isoformat()
+            lo = now.isoformat()
             hi = (now + timedelta(minutes=80)).isoformat()
             rows = conn.execute(
                 """
@@ -138,13 +74,15 @@ def refresh_lineups(only_imminent: bool = False) -> int:
                     if not s:
                         continue
                     for lu in s.get("lineups") or []:
+                        if lu["team_id"] not in (r["home_id"], r["away_id"]):
+                            continue
                         conn.execute(
                             """
                             INSERT INTO lineups (match_id, team_id, formation, players, is_official, updated_at)
                             VALUES (?, ?, ?, ?, ?, ?)
                             ON CONFLICT(match_id, team_id) DO UPDATE SET
                               formation=COALESCE(excluded.formation, lineups.formation),
-                              players=excluded.players,
+                              players=CASE WHEN excluded.is_official=1 OR lineups.is_official=0 THEN excluded.players ELSE lineups.players END,
                               is_official=MAX(lineups.is_official, excluded.is_official),
                               updated_at=excluded.updated_at
                             """,
@@ -207,7 +145,7 @@ def refresh_lineups(only_imminent: bool = False) -> int:
     return updated
 
 
-def run(only_lineups: bool = False) -> dict[str, int]:
+def _run(only_lineups: bool = False) -> dict[str, int]:
     init_db()
     if only_lineups:
         lu_cnt = refresh_lineups(only_imminent=True)
@@ -277,12 +215,22 @@ def run(only_lineups: bool = False) -> dict[str, int]:
                 conn.execute("UPDATE news SET team_ids = ? WHERE id = ?", (json.dumps(tids), row["id"]))
                 avail_saved += _extract_availability_from_news(conn, dict(row), tids)
 
-    lu_cnt = refresh_lineups(only_imminent=False)
+    lu_cnt = refresh_lineups(only_imminent=True)
+    lu_cnt += refresh_lineups(only_imminent=False)
     with get_conn() as conn:
         details = f"news={news_saved}, availability={avail_saved}, predicted_lineups={lu_cnt}"
         log_pipeline_run(conn, "ingest_squads_news", "OK", details)
     print(f"[squads_news] DONE: {details}")
     return {"news": news_saved, "availability": avail_saved, "lineups": lu_cnt}
+
+
+def run(only_lineups: bool = False) -> dict[str, int]:
+    try:
+        return _run(only_lineups=only_lineups)
+    except Exception as exc:
+        with get_conn() as conn:
+            log_pipeline_run(conn, "lineups" if only_lineups else "ingest_squads_news", "ERROR", f"incomplete snapshot; {type(exc).__name__}: {exc}")
+        raise
 
 
 if __name__ == "__main__":

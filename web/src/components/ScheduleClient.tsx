@@ -77,7 +77,7 @@ export function ScheduleClient({ matches, todayWibKey }: ScheduleClientProps) {
 
   const dateFilteredMatches = useMemo(() => {
     if (selectedDate === "ALL_UPCOMING") {
-      return matches.filter((m) => getWibDateKey(m.kickoff_utc) >= todayWibKey && m.status !== "FINISHED");
+      return matches.filter((m) => m.status === "LIVE" || ((m.status === "SCHEDULED" || m.status === "LINEUP_READY") && getWibDateKey(m.kickoff_utc) >= todayWibKey));
     }
     if (selectedDate === "ALL_RECENT") {
       return matches.filter((m) => m.status === "FINISHED");
@@ -155,11 +155,10 @@ export function ScheduleClient({ matches, todayWibKey }: ScheduleClientProps) {
       {/* Control Surface: Date Strip + Search + Smart Quick Toggles */}
       <div className="rounded-xl border border-slate-800/90 bg-[#111724] p-3 sm:p-4 space-y-3">
         {/* Date Tabs */}
-        <div className="flex items-center gap-1.5 overflow-x-auto pb-1 scrollbar-thin" role="tablist" aria-label="Pilih tanggal pertandingan">
+        <div className="flex items-center gap-1.5 overflow-x-auto pb-1 scrollbar-thin" role="group" aria-label="Pilih tanggal pertandingan">
           <button
             type="button"
-            role="tab"
-            aria-selected={selectedDate === "ALL_UPCOMING"}
+            aria-pressed={selectedDate === "ALL_UPCOMING"}
             onClick={() => setSelectedDate("ALL_UPCOMING")}
             className={`shrink-0 inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors border ${
               selectedDate === "ALL_UPCOMING"
@@ -173,8 +172,7 @@ export function ScheduleClient({ matches, todayWibKey }: ScheduleClientProps) {
 
           <button
             type="button"
-            role="tab"
-            aria-selected={selectedDate === "ALL_RECENT"}
+            aria-pressed={selectedDate === "ALL_RECENT"}
             onClick={() => setSelectedDate("ALL_RECENT")}
             className={`shrink-0 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors border ${
               selectedDate === "ALL_RECENT"
@@ -194,8 +192,7 @@ export function ScheduleClient({ matches, todayWibKey }: ScheduleClientProps) {
               <button
                 key={dk}
                 type="button"
-                role="tab"
-                aria-selected={active}
+                    aria-pressed={active}
                 onClick={() => setSelectedDate(dk)}
                 className={`shrink-0 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors border ${
                   active
@@ -215,6 +212,7 @@ export function ScheduleClient({ matches, todayWibKey }: ScheduleClientProps) {
             {/* High-Confidence Quick Toggle */}
             <button
               type="button"
+              aria-pressed={onlyHighConf}
               onClick={() => setOnlyHighConf((v) => !v)}
               className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-semibold transition-colors ${
                 onlyHighConf
@@ -229,6 +227,7 @@ export function ScheduleClient({ matches, todayWibKey }: ScheduleClientProps) {
             {/* Favorites Quick Toggle */}
             <button
               type="button"
+              aria-pressed={onlyFavs}
               onClick={() => setOnlyFavs((v) => !v)}
               className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-semibold transition-colors ${
                 onlyFavs
@@ -249,12 +248,13 @@ export function ScheduleClient({ matches, todayWibKey }: ScheduleClientProps) {
                 <button
                   key={c.code}
                   type="button"
+                  aria-pressed={active}
                   onClick={() => toggleComp(c.code)}
                   className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors ${
                     active
                       ? "bg-sky-500/20 text-sky-200 border-sky-400/60"
                       : cnt === 0
-                      ? "bg-slate-900/30 text-slate-500 border-slate-800/60 hover:border-slate-700"
+                      ? "bg-slate-900/30 text-slate-400 border-slate-800/60 hover:border-slate-700"
                       : "bg-slate-900/70 text-slate-300 border-slate-800 hover:border-slate-600"
                   }`}
                 >
@@ -279,14 +279,14 @@ export function ScheduleClient({ matches, todayWibKey }: ScheduleClientProps) {
 
           {/* Team Search */}
           <div className="relative w-full lg:w-60 shrink-0">
-            <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-500" />
+            <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
             <input
               type="search"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder="Cari klub (mis. Arsenal, Inter)..."
               aria-label="Cari klub atau kompetisi"
-              className="w-full rounded-lg border border-slate-800 bg-slate-900/90 py-1.5 pl-8 pr-7 text-xs text-slate-100 placeholder:text-slate-500 focus:border-sky-500 focus:outline-none"
+              className="w-full rounded-lg border border-slate-800 bg-slate-900/90 py-1.5 pl-8 pr-7 text-xs text-slate-100 placeholder:text-slate-400 focus:border-sky-500 focus:outline-none"
             />
             {search && (
               <button
@@ -309,7 +309,7 @@ export function ScheduleClient({ matches, todayWibKey }: ScheduleClientProps) {
           {onlyHighConf ? " berkeyakinan tinggi (≥ 60%)" : ""}
           {onlyFavs ? " dari tim favorit Anda" : ""}
         </span>
-        <span className="text-[11px] text-slate-500 hidden sm:inline">
+        <span className="text-[11px] text-slate-400 hidden sm:inline">
           Klik ikon ★ pada nama klub untuk menyimpan favorit
         </span>
       </div>
@@ -346,7 +346,7 @@ export function ScheduleClient({ matches, todayWibKey }: ScheduleClientProps) {
                 <h2 className="text-sm font-bold text-white flex items-center gap-2">
                   <span className="h-2 w-2 rounded-sm bg-sky-400" />
                   {formatWibFullDate(dateKey)}
-                  <span className="text-xs font-normal text-slate-500">WIB</span>
+                  <span className="text-xs font-normal text-slate-400">WIB</span>
                 </h2>
                 <span className="text-xs font-mono text-slate-400">{total} laga</span>
               </div>
@@ -380,7 +380,7 @@ export function ScheduleClient({ matches, todayWibKey }: ScheduleClientProps) {
                           <span className="text-xs sm:text-sm font-bold text-slate-100 group-hover:text-sky-300 truncate">
                             {comp?.name ?? compCode}
                           </span>
-                          <span className="text-[11px] text-slate-500 hidden sm:inline">
+                          <span className="text-[11px] text-slate-400 hidden sm:inline">
                             · {comp?.country}
                           </span>
                         </button>

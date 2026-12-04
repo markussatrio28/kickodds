@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useId, useState } from "react";
 import {
   AlertTriangle,
   ArrowDownRight,
@@ -71,7 +71,7 @@ function FormCard({ teamName, entries }: { teamName: string; entries: FormEntry[
       </div>
 
       {entries.length === 0 ? (
-        <p className="text-xs text-slate-500 py-4 text-center">Data 5 laga terakhir belum tersedia.</p>
+        <p className="text-xs text-slate-400 py-4 text-center">Data 5 laga terakhir belum tersedia.</p>
       ) : (
         <>
           <div className="divide-y divide-slate-800/70">
@@ -79,10 +79,10 @@ function FormCard({ teamName, entries }: { teamName: string; entries: FormEntry[
               <div key={e.match_ref} className="flex items-center justify-between py-2.5 text-xs gap-2">
                 <div className="min-w-0">
                   <p className="font-medium text-slate-200 truncate">
-                    <span className="text-slate-500 mr-1.5 font-mono">{e.is_home ? "KDG" : "TDG"}</span>
+                    <span className="text-slate-400 mr-1.5 font-mono">{e.is_home ? "KDG" : "TDG"}</span>
                     vs {e.opponent_name}
                   </p>
-                  <p className="text-[11px] text-slate-500">
+                  <p className="text-[11px] text-slate-400">
                     {formatWibShortDate(e.match_date)}
                     {e.competition_name ? ` · ${e.competition_name}` : ""}
                   </p>
@@ -150,7 +150,7 @@ function AvailabilityList({ teamName, items }: { teamName: string; items: Availa
                   </span>
                 </div>
                 {a.detail && <p className="mt-1 text-slate-400 leading-relaxed">{a.detail}</p>}
-                <div className="mt-1.5 flex items-center justify-between text-[10px] text-slate-500">
+                <div className="mt-1.5 flex items-center justify-between text-[10px] text-slate-400">
                   <span>Sumber: {a.source}</span>
                   {a.source_url && (
                     <a
@@ -175,11 +175,12 @@ function AvailabilityList({ teamName, items }: { teamName: string; items: Availa
 export function MatchDetailTabs({ match }: { match: MatchDetail }) {
   const [activeTab, setActiveTab] = useState<TabId>("prediksi");
   const pred = match.prediction;
+  const tabsId = useId();
 
   return (
     <div className="space-y-5">
       {/* Tab bar */}
-      <div className="flex items-center gap-1.5 overflow-x-auto pb-1 border-b border-slate-800" role="tablist">
+      <div className="flex items-center gap-1.5 overflow-x-auto pb-1 border-b border-slate-800" role="tablist" aria-label="Detail pertandingan">
         {TABS.map((t) => {
           const Icon = t.icon;
           const active = activeTab === t.id;
@@ -188,7 +189,19 @@ export function MatchDetailTabs({ match }: { match: MatchDetail }) {
               key={t.id}
               type="button"
               role="tab"
+              id={`${tabsId}-${t.id}`}
               aria-selected={active}
+              tabIndex={active ? 0 : -1}
+              onKeyDown={(event) => {
+                const index = TABS.findIndex((tab) => tab.id === t.id);
+                const next = event.key === "ArrowRight" ? (index + 1) % TABS.length
+                  : event.key === "ArrowLeft" ? (index + TABS.length - 1) % TABS.length
+                  : event.key === "Home" ? 0 : event.key === "End" ? TABS.length - 1 : -1;
+                if (next < 0) return;
+                event.preventDefault();
+                setActiveTab(TABS[next].id);
+                event.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>('[role="tab"]')[next]?.focus();
+              }}
               onClick={() => setActiveTab(t.id)}
               className={`shrink-0 inline-flex items-center gap-1.5 rounded-t-xl px-4 py-2.5 text-xs sm:text-sm font-semibold transition-colors border-b-2 ${
                 active
@@ -203,6 +216,7 @@ export function MatchDetailTabs({ match }: { match: MatchDetail }) {
         })}
       </div>
 
+      <div role="tabpanel" aria-labelledby={`${tabsId}-${activeTab}`} tabIndex={0}>
       {/* TAB 1: PREDIKSI */}
       {activeTab === "prediksi" && (
         <div className="space-y-5">
@@ -257,7 +271,7 @@ export function MatchDetailTabs({ match }: { match: MatchDetail }) {
                       Kesimpulan Analisis
                     </p>
                     <p className="text-sm leading-relaxed text-slate-200">{pred.conclusion}</p>
-                    <p className="mt-2 text-[11px] text-slate-500">
+                    <p className="mt-2 text-[11px] text-slate-400">
                       Diperbarui: {formatWibTimestamp(pred.created_at)} · Mesin:{" "}
                       {pred.model_source === "dixon-coles+gemini"
                         ? "Dixon-Coles + Elo + Riset Gemini AI"
@@ -357,6 +371,7 @@ export function MatchDetailTabs({ match }: { match: MatchDetail }) {
                                 ? "bg-rose-500/15 text-rose-400"
                                 : "bg-slate-800 text-slate-400"
                             }`}
+                            role="img"
                             aria-label={f.direction === "up" ? "Menaikkan peluang" : f.direction === "down" ? "Menurunkan peluang" : "Netral"}
                           >
                             {f.direction === "up" ? (
@@ -393,7 +408,7 @@ export function MatchDetailTabs({ match }: { match: MatchDetail }) {
                             <span className="text-xs text-slate-400">{f.source_name}</span>
                           )}
                           {f.source_date && (
-                            <p className="text-[10px] text-slate-500 font-mono">{f.source_date}</p>
+                            <p className="text-[10px] text-slate-400 font-mono">{f.source_date}</p>
                           )}
                         </div>
                       </div>
@@ -453,14 +468,14 @@ export function MatchDetailTabs({ match }: { match: MatchDetail }) {
               Head-to-Head ({match.h2h.length} Pertemuan Terakhir)
             </h3>
             {match.h2h.length === 0 ? (
-              <p className="text-xs text-slate-500">
+              <p className="text-xs text-slate-400">
                 Belum ada catatan pertemuan langsung dalam 3 musim terakhir.
               </p>
             ) : (
               <div className="divide-y divide-slate-800/70">
                 {match.h2h.map((h, i) => (
                   <div key={i} className="flex items-center justify-between py-2.5 text-xs gap-2">
-                    <span className="text-slate-500 font-mono shrink-0">
+                    <span className="text-slate-400 font-mono shrink-0">
                       {formatWibShortDate(h.past_date)}
                     </span>
                     <div className="flex items-center gap-2 flex-1 justify-center text-slate-200 min-w-0">
@@ -470,7 +485,7 @@ export function MatchDetailTabs({ match }: { match: MatchDetail }) {
                       </span>
                       <span className="truncate text-left flex-1">{h.away_team}</span>
                     </div>
-                    <span className="text-[10px] text-slate-500 hidden sm:inline shrink-0">
+                    <span className="text-[10px] text-slate-400 hidden sm:inline shrink-0">
                       {h.competition_name}
                     </span>
                   </div>
@@ -511,7 +526,7 @@ export function MatchDetailTabs({ match }: { match: MatchDetail }) {
             <h3 className="text-sm font-bold text-white">
               Isu & Berita Relevan (Sumber Terverifikasi)
             </h3>
-            <span className="text-[11px] text-slate-500">Whitelist media olahraga resmi</span>
+            <span className="text-[11px] text-slate-400">Whitelist media olahraga resmi</span>
           </div>
           {match.news.length === 0 ? (
             <p className="text-xs text-slate-400">
@@ -530,7 +545,7 @@ export function MatchDetailTabs({ match }: { match: MatchDetail }) {
                   <div>
                     <div className="flex items-center justify-between gap-2 text-[11px] mb-1.5">
                       <span className="font-semibold text-sky-400">{n.source_name}</span>
-                      <span className="text-slate-500 font-mono">
+                      <span className="text-slate-400 font-mono">
                         {formatWibShortDate(n.published_at)}
                       </span>
                     </div>
@@ -593,7 +608,7 @@ export function MatchDetailTabs({ match }: { match: MatchDetail }) {
               Posisi di Klasemen {match.competition_name}
             </h3>
             {match.standings_context.length === 0 ? (
-              <p className="text-xs text-slate-500">Data klasemen belum tersedia.</p>
+              <p className="text-xs text-slate-400">Data klasemen belum tersedia.</p>
             ) : (
               <div className="overflow-x-auto">
                 <table className="w-full text-xs">
@@ -654,6 +669,7 @@ export function MatchDetailTabs({ match }: { match: MatchDetail }) {
           </div>
         </div>
       )}
+      </div>
     </div>
   );
 }

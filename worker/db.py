@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import sqlite3
@@ -232,11 +233,40 @@ CREATE TABLE IF NOT EXISTS pipeline_runs (
 """
 
 
+SYNC_DELETE_KEYS = {
+    "team_form": ("team_id", "match_ref"),
+    "head_to_head": ("match_id", "past_date", "home_team", "away_team"),
+    "availability": ("team_id", "player_name"),
+    "lineups": ("match_id", "team_id"),
+    "standings": ("competition_code", "season", "team_id"),
+    "backtest_results": ("competition_code", "season"),
+    "evaluations": ("match_id",),
+}
+SQLITE_SCHEMA += """
+CREATE TABLE IF NOT EXISTS sync_tombstones (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  table_name TEXT NOT NULL,
+  key_json TEXT NOT NULL
+);
+"""
+for _table, _keys in SYNC_DELETE_KEYS.items():
+    _args = ", ".join(f"'{key}', OLD.{key}" for key in _keys)
+    SQLITE_SCHEMA += f"""
+CREATE TRIGGER IF NOT EXISTS sync_delete_{_table} AFTER DELETE ON {_table}
+BEGIN
+  INSERT INTO sync_tombstones(table_name, key_json)
+  VALUES ('{_table}', json_object({_args}));
+END;
+"""
+
+
 def init_db(db_path: Path = DB_PATH) -> None:
     db_path.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(str(db_path))
     try:
         conn.executescript(SQLITE_SCHEMA)
+        from model.replay_archive import init_archive_schema
+        init_archive_schema(conn)
         for comp in COMPETITIONS:
             conn.execute(
                 """
@@ -353,6 +383,7 @@ def sync_table_to_supabase(
     on_conflict: str | None = None,
     return_rep: bool = False,
     batch_size: int = 200,
+    client: Any = None,
 ) -> list[dict[str, Any]]:
     """Upsert rows to Supabase PostgREST in batches (supports sb_secret_* and legacy JWT keys)."""
     url, key = _get_sb_credentials()
@@ -371,14 +402,16 @@ def sync_table_to_supabase(
     )
     headers = _supabase_headers(key, prefer=prefer)
     returned: list[dict[str, Any]] = []
+    if client is None:
+        with httpx.Client(timeout=30.0) as owned_client:
+            return sync_table_to_supabase(table, rows, on_conflict, return_rep, batch_size, owned_client)
 
     for i in range(0, len(rows), batch_size):
         chunk = rows[i : i + batch_size]
         last_err: Exception | None = None
         for attempt in range(3):
             try:
-                with httpx.Client(timeout=30.0) as client:
-                    r = client.post(endpoint, headers=headers, json=chunk)
+                r = client.post(endpoint, headers=headers, json=chunk)
                 if r.status_code not in (200, 201, 204):
                     raise RuntimeError(f"Supabase upsert failed on '{table}' ({r.status_code}): {r.text[:300]}")
                 if return_rep and r.text:
@@ -396,10 +429,9 @@ def sync_table_to_supabase(
 
 
 def _sb_delete(table: str, query: str) -> None:
-    url = os.environ.get("SUPABASE_URL", "").strip()
-    key = os.environ.get("SUPABASE_SERVICE_ROLE_KEY", "").strip()
+    url, key = _get_sb_credentials()
     if not url or not key:
-        return
+        raise RuntimeError("Supabase delete requires writer credentials")
     import time
     import httpx
 
@@ -425,6 +457,37 @@ def _jparse(raw: Any, fallback: Any) -> Any:
         return fallback
 
 
+def _sb_rpc(client: Any, name: str, payload: dict[str, Any]) -> Any:
+    url, key = _get_sb_credentials()
+    response = client.post(
+        f"{_supabase_rest_base(url)}/rpc/{name}",
+        headers=_supabase_headers(key, prefer="return=representation"), json=payload,
+    )
+    if response.status_code not in (200, 201, 204):
+        raise RuntimeError(f"Supabase RPC {name} failed ({response.status_code}): {response.text[:300]}")
+    return response.json() if response.content else None
+
+
+def _validate_prediction_input(row, conn):
+    if set(row.keys()) != {"prediction_id", "schema_version", "artifact", "sha256"}:
+        raise ValueError("archive columns mismatch")
+    pid, version, text, digest = (row[k] for k in ("prediction_id", "schema_version", "artifact", "sha256"))
+    if type(pid) is not int or pid <= 0 or not conn.execute("SELECT 1 FROM predictions WHERE id=?", (pid,)).fetchone():
+        raise ValueError("archive prediction ID missing or invalid")
+    if type(version) is not int or version != 1 or not isinstance(text, str) or not isinstance(digest, str):
+        raise ValueError("archive schema or text invalid")
+    if hashlib.sha256(text.encode("utf-8")).hexdigest() != digest:
+        raise ValueError("archive checksum mismatch")
+    def reject_constant(value):
+        raise ValueError("archive JSON constant invalid")
+    try:
+        artifact = json.loads(text, parse_constant=reject_constant)
+    except ValueError as exc:
+        raise ValueError("archive JSON invalid") from exc
+    if not isinstance(artifact, dict) or type(artifact.get("schema_version")) is not int or artifact["schema_version"] != version:
+        raise ValueError("archive schema version mismatch")
+
+
 def sync_all_to_supabase(db_path: Path = DB_PATH) -> dict[str, int]:
     """Sync all local SQLite tables to Supabase PostgreSQL in foreign-key order (idempotent)."""
     url, key = _get_sb_credentials()
@@ -437,8 +500,68 @@ def sync_all_to_supabase(db_path: Path = DB_PATH) -> dict[str, int]:
         print("[supabase] Skipped sync (SUPABASE_URL or SUPABASE_SERVICE_ROLE_KEY not set)")
         return {}
 
+    import httpx
+
     counts: dict[str, int] = {}
-    with get_conn(db_path) as conn:
+    with httpx.Client(timeout=30.0) as client, get_conn(db_path) as conn:
+        if _sb_rpc(client, "sync_schema_version", {}) != 2:
+            raise RuntimeError("Supabase sync schema version mismatch; apply prediction_input_sync migration first")
+        from model.replay_archive import init_archive_schema
+        init_archive_schema(conn)
+        conn.execute("""CREATE TABLE IF NOT EXISTS sync_checkpoints (
+            table_name TEXT NOT NULL, row_key TEXT NOT NULL, destination TEXT NOT NULL,
+            content_hash TEXT NOT NULL, remote_id INTEGER,
+            PRIMARY KEY (table_name, row_key))""")
+        destination = _supabase_rest_base(url)
+        checkpoints = {(r["table_name"], r["row_key"]): (r["content_hash"], r["remote_id"])
+                       for r in conn.execute("SELECT * FROM sync_checkpoints WHERE destination=?", (destination,))}
+        conn.execute("CREATE TABLE IF NOT EXISTS sync_inflight (id INTEGER PRIMARY KEY CHECK (id=1))")
+        if conn.execute("SELECT 1 FROM sync_inflight").fetchone():
+            checkpoints = {}
+        # Crash/partial publication makes old hashes unsafe, including local edits reverted on retry.
+        conn.execute("INSERT OR IGNORE INTO sync_inflight VALUES (1)")
+        conn.commit()
+        conn.execute("BEGIN IMMEDIATE")
+        archives = conn.execute("SELECT * FROM prediction_inputs ORDER BY prediction_id").fetchall()
+        for row in archives:
+            _validate_prediction_input(row, conn)
+        pending = []
+        tombstones = conn.execute("SELECT * FROM sync_tombstones ORDER BY id").fetchall()
+
+        def encoded(value):
+            return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+
+        def checkpoint(table, identity, payload, remote_id=None):
+            row_key = encoded(identity)
+            digest = hashlib.sha256(encoded(payload).encode("utf-8")).hexdigest()
+            previous = checkpoints.get((table, row_key))
+            pending.append((table, row_key, destination, digest, remote_id))
+            return previous if previous and previous[0] == digest else None
+
+        def sync_rows(table, rows, on_conflict, *, force=False):
+            keys = on_conflict.split(",")
+            deleted = [json.loads(t["key_json"]) for t in tombstones if t["table_name"] == table]
+            deleted_keys = {encoded([item[k] for k in keys]) for item in deleted}
+            changed = []
+            for row in rows:
+                identity = [row[k] for k in keys]
+                previous = checkpoint(table, identity, row) if not force else None
+                if not previous or encoded(identity) in deleted_keys:
+                    changed.append(row)
+            if table in SYNC_DELETE_KEYS:
+                # Finish explicit deletes before upserts so later batches cannot erase reinserted rows.
+                for i in range(0, len(deleted), 200):
+                    _sb_rpc(client, "sync_scoped_rows", {
+                        "table_name": table, "rows": [], "tombstones": deleted[i:i + 200],
+                    })
+                for i in range(0, len(changed), 200):
+                    _sb_rpc(client, "sync_scoped_rows", {
+                        "table_name": table, "rows": changed[i:i + 200], "tombstones": [],
+                    })
+            elif changed:
+                sync_table_to_supabase(table, changed, on_conflict=on_conflict, client=client)
+            return changed
+
         # 1. competitions
         comps = [
             {
@@ -452,7 +575,7 @@ def sync_all_to_supabase(db_path: Path = DB_PATH) -> dict[str, int]:
             }
             for r in conn.execute("SELECT * FROM competitions").fetchall()
         ]
-        sync_table_to_supabase("competitions", comps, on_conflict="code")
+        sync_rows("competitions", comps, on_conflict="code")
         counts["competitions"] = len(comps)
 
         # 2. teams
@@ -473,7 +596,7 @@ def sync_all_to_supabase(db_path: Path = DB_PATH) -> dict[str, int]:
             }
             for r in conn.execute("SELECT * FROM teams").fetchall()
         ]
-        sync_table_to_supabase("teams", teams, on_conflict="id")
+        sync_rows("teams", teams, on_conflict="id")
         counts["teams"] = len(teams)
 
         # 3. matches
@@ -501,7 +624,7 @@ def sync_all_to_supabase(db_path: Path = DB_PATH) -> dict[str, int]:
             }
             for r in conn.execute("SELECT * FROM matches").fetchall()
         ]
-        sync_table_to_supabase("matches", matches, on_conflict="id")
+        changed_matches = {r["id"] for r in sync_rows("matches", matches, on_conflict="id")}
         counts["matches"] = len(matches)
 
         # 4. standings
@@ -525,7 +648,7 @@ def sync_all_to_supabase(db_path: Path = DB_PATH) -> dict[str, int]:
             }
             for r in conn.execute("SELECT * FROM standings").fetchall()
         ]
-        sync_table_to_supabase("standings", standings, on_conflict="competition_code,season,team_id")
+        sync_rows("standings", standings, on_conflict="competition_code,season,team_id")
         counts["standings"] = len(standings)
 
         # 5. team_form
@@ -546,7 +669,7 @@ def sync_all_to_supabase(db_path: Path = DB_PATH) -> dict[str, int]:
             }
             for r in conn.execute("SELECT * FROM team_form").fetchall()
         ]
-        sync_table_to_supabase("team_form", forms, on_conflict="team_id,match_ref")
+        sync_rows("team_form", forms, on_conflict="team_id,match_ref")
         counts["team_form"] = len(forms)
 
         # 6. head_to_head
@@ -562,7 +685,7 @@ def sync_all_to_supabase(db_path: Path = DB_PATH) -> dict[str, int]:
             }
             for r in conn.execute("SELECT * FROM head_to_head").fetchall()
         ]
-        sync_table_to_supabase("head_to_head", h2h, on_conflict="match_id,past_date,home_team,away_team")
+        sync_rows("head_to_head", h2h, on_conflict="match_id,past_date,home_team,away_team")
         counts["head_to_head"] = len(h2h)
 
         # 7. availability
@@ -579,7 +702,7 @@ def sync_all_to_supabase(db_path: Path = DB_PATH) -> dict[str, int]:
             }
             for r in conn.execute("SELECT * FROM availability").fetchall()
         ]
-        sync_table_to_supabase("availability", avail, on_conflict="team_id,player_name")
+        sync_rows("availability", avail, on_conflict="team_id,player_name")
         counts["availability"] = len(avail)
 
         # 8. lineups
@@ -594,7 +717,7 @@ def sync_all_to_supabase(db_path: Path = DB_PATH) -> dict[str, int]:
             }
             for r in conn.execute("SELECT * FROM lineups").fetchall()
         ]
-        sync_table_to_supabase("lineups", lineups, on_conflict="match_id,team_id")
+        sync_rows("lineups", lineups, on_conflict="match_id,team_id")
         counts["lineups"] = len(lineups)
 
         # 9. news
@@ -612,86 +735,70 @@ def sync_all_to_supabase(db_path: Path = DB_PATH) -> dict[str, int]:
             }
             for r in conn.execute("SELECT * FROM news").fetchall()
         ]
-        sync_table_to_supabase("news", news_rows, on_conflict="url")
+        sync_rows("news", news_rows, on_conflict="url")
         counts["news"] = len(news_rows)
 
-        # 10. predictions (deduped by match_id + version; returns Postgres IDs)
-        local_preds = conn.execute(
-            "SELECT * FROM predictions ORDER BY created_at ASC"
-        ).fetchall()
-        # Keep newest local row per (match_id, version)
-        dedup_preds: dict[tuple[str, str], sqlite3.Row] = {}
-        for r in local_preds:
-            dedup_preds[(r["match_id"], r["version"])] = r
-        pred_payload = [
-            {
-                "match_id": r["match_id"],
-                "version": r["version"],
-                "p_home": r["p_home"],
-                "p_draw": r["p_draw"],
-                "p_away": r["p_away"],
-                "lambda_home": r["lambda_home"],
-                "lambda_away": r["lambda_away"],
-                "top_scores": _jparse(r["top_scores"], []),
-                "ko_prob_home": r["ko_prob_home"],
-                "ko_prob_away": r["ko_prob_away"],
-                "confidence": r["confidence"],
-                "conclusion": r["conclusion"],
-                "model_source": r["model_source"],
-                "is_latest": bool(r["is_latest"]),
-                "created_at": r["created_at"],
-            }
-            for r in dedup_preds.values()
-        ]
-        pg_preds = sync_table_to_supabase(
-            "predictions", pred_payload, on_conflict="match_id,version", return_rep=True
-        )
-        counts["predictions"] = len(pg_preds)
+        # Snapshot IDs are database-local; never deduplicate different creation times.
+        from datetime import datetime
 
-        # Map local prediction id -> remote Postgres prediction id
-        pg_id_by_key = {(p["match_id"], p["version"]): p["id"] for p in pg_preds}
+        def snapshot_key(row):
+            return (row["match_id"], row["version"], datetime.fromisoformat(row["created_at"].replace("Z", "+00:00")))
+
+        factors_by_prediction: dict[int, list[dict[str, Any]]] = {}
+        for factor in conn.execute("SELECT * FROM prediction_factors ORDER BY id").fetchall():
+            data = dict(factor)
+            data.pop("id")
+            pid = data.pop("prediction_id")
+            factors_by_prediction.setdefault(pid, []).append(data)
         local_to_pg_pred: dict[int, int] = {}
-        for (mid, ver), r in dedup_preds.items():
-            if (mid, ver) in pg_id_by_key:
-                local_to_pg_pred[int(r["id"])] = int(pg_id_by_key[(mid, ver)])
+        seen: dict[tuple, tuple[dict, list, int]] = {}
+        for row in conn.execute("SELECT * FROM predictions ORDER BY created_at, id").fetchall():
+            prediction = dict(row)
+            local_id = prediction.pop("id")
+            prediction.pop("is_latest")
+            prediction["top_scores"] = _jparse(prediction["top_scores"], [])
+            factors = factors_by_prediction.get(local_id, [])
+            identity = snapshot_key(prediction)
+            if identity in seen:
+                previous, previous_factors, remote_id = seen[identity]
+                if previous != prediction or previous_factors != factors:
+                    raise RuntimeError("Conflicting local immutable snapshot key")
+            else:
+                payload = {"prediction": prediction, "factors": factors}
+                previous = checkpoint("predictions", [*identity[:2], identity[2].isoformat()], payload)
+                # RPC also recomputes latest after fixture correction.
+                if previous and prediction["match_id"] not in changed_matches:
+                    remote_id = previous[1]
+                else:
+                    remote = _sb_rpc(client, "sync_prediction_snapshot", payload)
+                    if not isinstance(remote, list) or len(remote) != 1 or snapshot_key(remote[0]) != identity:
+                        raise RuntimeError("Supabase snapshot ID mapping missing or mismatched")
+                    remote_id = remote[0].get("id")
+                if type(remote_id) is not int or remote_id <= 0:
+                    raise RuntimeError("Supabase snapshot ID mapping invalid")
+                pending[-1] = (*pending[-1][:-1], remote_id)
+                seen[identity] = (prediction, factors, remote_id)
+            local_to_pg_pred[local_id] = remote_id
+        counts["predictions"] = len(seen)
+        counts["prediction_factors"] = sum(len(value[1]) for value in seen.values())
 
-        # 11. prediction_factors (replace cleanly for synced predictions)
-        if local_to_pg_pred:
-            pg_ids = list(set(local_to_pg_pred.values()))
-            for i in range(0, len(pg_ids), 100):
-                chunk_ids = ",".join(str(x) for x in pg_ids[i : i + 100])
-                _sb_delete("prediction_factors", f"prediction_id=in.({chunk_ids})")
-
-            fac_payload = []
-            for local_pid, pg_pid in local_to_pg_pred.items():
-                frows = conn.execute(
-                    "SELECT * FROM prediction_factors WHERE prediction_id = ? ORDER BY id ASC",
-                    (local_pid,),
-                ).fetchall()
-                for f in frows:
-                    fac_payload.append(
-                        {
-                            "prediction_id": pg_pid,
-                            "team": f["team"],
-                            "direction": f["direction"],
-                            "category": f["category"],
-                            "summary": f["summary"],
-                            "impact": f["impact"],
-                            "delta_pct": f["delta_pct"],
-                            "source_name": f["source_name"],
-                            "source_url": f["source_url"],
-                            "source_date": f["source_date"],
-                        }
-                    )
-            sync_table_to_supabase("prediction_factors", fac_payload)
-            counts["prediction_factors"] = len(fac_payload)
+        for row in archives:
+            payload = dict(row)
+            remote_id = local_to_pg_pred.get(payload["prediction_id"])
+            if not remote_id:
+                raise RuntimeError("Archive snapshot ID mapping missing")
+            payload["prediction_id"] = remote_id
+            previous = checkpoint("prediction_inputs", [row["prediction_id"]], payload, remote_id)
+            if not previous or previous[1] != remote_id:
+                _sb_rpc(client, "sync_prediction_input", payload)
+        counts["prediction_inputs"] = len(archives)
 
         # 12. evaluations
         evals_payload = []
         for r in conn.execute("SELECT * FROM evaluations").fetchall():
             pg_pid = local_to_pg_pred.get(int(r["prediction_id"]))
             if not pg_pid:
-                continue
+                raise RuntimeError("Evaluation snapshot ID mapping missing")
             evals_payload.append(
                 {
                     "match_id": r["match_id"],
@@ -708,7 +815,7 @@ def sync_all_to_supabase(db_path: Path = DB_PATH) -> dict[str, int]:
                     "evaluated_at": r["evaluated_at"],
                 }
             )
-        sync_table_to_supabase("evaluations", evals_payload, on_conflict="match_id")
+        sync_rows("evaluations", evals_payload, on_conflict="match_id")
         counts["evaluations"] = len(evals_payload)
 
         # 13. backtest_results
@@ -726,11 +833,18 @@ def sync_all_to_supabase(db_path: Path = DB_PATH) -> dict[str, int]:
             }
             for r in conn.execute("SELECT * FROM backtest_results").fetchall()
         ]
-        sync_table_to_supabase("backtest_results", bt_payload, on_conflict="competition_code,season")
+        sync_rows("backtest_results", bt_payload, on_conflict="competition_code,season")
         counts["backtest_results"] = len(bt_payload)
 
-        # 14. latest pipeline_runs entry (also keeps Supabase Free active!)
-        sync_table_to_supabase(
+        # Publish actual latest job states; sync success alone is not pipeline readiness.
+        jobs = [dict(r) for r in conn.execute("""SELECT job_name,status,details,ran_at FROM pipeline_runs p
+            WHERE p.id=(SELECT p2.id FROM pipeline_runs p2 WHERE p2.job_name=p.job_name
+                ORDER BY julianday(p2.ran_at) DESC,p2.id DESC LIMIT 1)
+            AND p.job_name != 'sync_supabase'""").fetchall()]
+        sync_rows("pipeline_runs", jobs, on_conflict="job_name,ran_at")
+
+        # 14. Publish sync completion only after all preceding writes succeed.
+        sync_rows(
             "pipeline_runs",
             [
                 {
@@ -740,7 +854,13 @@ def sync_all_to_supabase(db_path: Path = DB_PATH) -> dict[str, int]:
                     "ran_at": utc_now().isoformat(),
                 }
             ],
+            on_conflict="job_name,ran_at", force=True,
         )
+
+        conn.execute("DELETE FROM sync_checkpoints")
+        conn.executemany("INSERT INTO sync_checkpoints VALUES (?,?,?,?,?)", pending)
+        conn.execute("DELETE FROM sync_inflight")
+        conn.executemany("DELETE FROM sync_tombstones WHERE id = ?", [(t["id"],) for t in tombstones])
 
     print(f"[supabase] Synced cleanly: {counts}")
     return counts

@@ -23,7 +23,8 @@ from model.dixon_coles import (
     round_1x2_to_100,
     score_matrix,
 )
-from model.elo import EloEngine, elo_to_lambda_shift, expected_score
+from model.elo import UEFA_COMPS, EloEngine, expected_score
+from model.numeric import MODEL_SOURCE, base_lambdas, finish_prediction
 from sources.espn import EspnClient
 from sources.openfootball import load_historical_matches
 
@@ -39,48 +40,27 @@ def _predict_historical_match(
 ) -> tuple[float, float, float, str, str]:
     eh = elo_engine.get(home_key, comp)
     ea = elo_engine.get(away_key, comp)
-    elo_hm, elo_am = elo_to_lambda_shift(eh, ea)
-
     hp = dc_params.team_home_params(home_key) if dc_params else None
     ap = dc_params.team_away_params(away_key) if dc_params else None
     h_adv = dc_params.home_adv if dc_params else 0.24
-    mu0 = dc_params.intercept if dc_params else 0.14
+    mu0 = dc_params.intercept if dc_params else 0.15
     rho = dc_params.rho if dc_params else DEFAULT_RHO
 
-    if hp is not None or ap is not None:
-        ah, dh = hp if hp is not None else (-0.12, -0.10)
-        aa, da = ap if ap is not None else (-0.12, -0.10)
-        lam_dc = math.exp(mu0 + h_adv + ah - da)
-        mu_dc = math.exp(mu0 + aa - dh)
-        lam = 0.64 * lam_dc + 0.36 * (1.42 * elo_hm)
-        mu = 0.64 * mu_dc + 0.36 * (1.12 * elo_am)
-    else:
-        lam = 1.42 * elo_hm
-        mu = 1.12 * elo_am
-
-    # Opponent-adjusted 5-match form (Points Above Expectation + Elo-scaled Goals)
-    fh = recent_form.get(home_key, [])[-5:]
-    fa = recent_form.get(away_key, [])[-5:]
-    if fh:
-        w_h = [1.25 if is_h else 0.85 for _, _, _, is_h in fh]
-        sw_h = sum(w_h)
-        pae_h = sum(w * p for w, (p, _, _, _) in zip(w_h, fh)) / sw_h
-        gf_h = sum(w * g for w, (_, g, _, _) in zip(w_h, fh)) / sw_h
-        ga_h = sum(w * g for w, (_, _, g, _) in zip(w_h, fh)) / sw_h
-        lam *= 1.0 + 0.035 * max(-1.2, min(1.2, pae_h)) + 0.05 * max(-0.9, min(1.2, (gf_h - 1.38) / 1.4))
-        mu *= 1.0 + 0.03 * max(-0.8, min(1.1, (ga_h - 1.25) / 1.4))
-
-    if fa:
-        w_a = [1.25 if not is_h else 0.85 for _, _, _, is_h in fa]
-        sw_a = sum(w_a)
-        pae_a = sum(w * p for w, (p, _, _, _) in zip(w_a, fa)) / sw_a
-        gf_a = sum(w * g for w, (_, g, _, _) in zip(w_a, fa)) / sw_a
-        ga_a = sum(w * g for w, (_, _, g, _) in zip(w_a, fa)) / sw_a
-        mu *= 1.0 + 0.035 * max(-1.2, min(1.2, pae_a)) + 0.05 * max(-0.9, min(1.2, (gf_a - 1.18) / 1.4))
-        lam *= 1.0 + 0.03 * max(-0.8, min(1.1, (ga_a - 1.30) / 1.4))
-
-    mat = score_matrix(lam, mu, rho=rho)
-    ph, pd, pa = matrix_to_1x2(mat, temperature=temperature)
+    forms = []
+    for key, target_home in ((home_key, True), (away_key, False)):
+        rows = recent_form.get(key, [])[-5:]
+        weights = [1.25 if is_home == target_home else 0.85 for _, _, _, is_home in rows]
+        total = sum(weights)
+        forms.append({
+            "count": len(rows),
+            "pae": sum(w * r[0] for w, r in zip(weights, rows)) / total if total else 0.0,
+            "weighted_gf": sum(w * r[1] for w, r in zip(weights, rows)) / total if total else None,
+            "weighted_ga": sum(w * r[2] for w, r in zip(weights, rows)) / total if total else None,
+        })
+    # Static priors only: historical source has no standings/availability snapshots.
+    prior = (-0.12, -0.12) if comp in UEFA_COMPS else (-0.10, -0.08)
+    lam, mu = base_lambdas(eh, ea, hp or prior, ap or prior, mu0, h_adv, *forms)
+    _, _, mat, (ph, pd, pa) = finish_prediction(lam, mu, rho, temperature)
     ih, id_, ia = round_1x2_to_100(ph, pd, pa)
     top_scores = extract_top_scores(mat, ih, id_, ia, top_k=1)
     conf = confidence_label(ih, id_, ia)
@@ -88,11 +68,11 @@ def _predict_historical_match(
 
 
 def _calibration_buckets(records: list[tuple[float, int]]) -> list[dict[str, Any]]:
-    bins = [(0.1, 0.25), (0.25, 0.35), (0.35, 0.45), (0.45, 0.55), (0.55, 0.65), (0.65, 0.80), (0.80, 1.01)]
+    bins = [(0.0, 0.25), (0.25, 0.35), (0.35, 0.45), (0.45, 0.55), (0.55, 0.65), (0.65, 0.80), (0.80, 1.01)]
     out = []
     for lo, hi in bins:
         pts = [r for r in records if lo <= r[0] < hi]
-        if len(pts) < 10:
+        if not pts:
             continue
         avg_pred = sum(p for p, _ in pts) / len(pts)
         avg_act = sum(a for _, a in pts) / len(pts)
@@ -100,6 +80,7 @@ def _calibration_buckets(records: list[tuple[float, int]]) -> list[dict[str, Any
             {
                 "bucket": f"{int(lo * 100)}–{min(100, int(hi * 100))}%",
                 "count": len(pts),
+                "small_sample": len(pts) < 10,
                 "predicted_pct": round(avg_pred * 100.0, 1),
                 "actual_pct": round(avg_act * 100.0, 1),
             }

@@ -57,7 +57,7 @@ export default async function MatchDetailPage({
           )}
           {match.venue && (
             <span className="inline-flex items-center gap-1">
-              <MapPin className="h-3.5 w-3.5 text-slate-500" />
+              <MapPin className="h-3.5 w-3.5 text-slate-400" />
               {match.venue}
               {match.city ? `, ${match.city}` : ""}
             </span>
@@ -117,7 +117,7 @@ export default async function MatchDetailPage({
             ) : (
               <>
                 <span className="text-2xl sm:text-3xl font-black text-slate-600">VS</span>
-                <Countdown kickoffUtc={match.kickoff_utc} />
+                <Countdown kickoffUtc={match.kickoff_utc} status={match.status} />
               </>
             )}
 

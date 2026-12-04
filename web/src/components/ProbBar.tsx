@@ -39,7 +39,7 @@ export function ProbBar({
         </div>
 
         <div className="flex items-center justify-center gap-1">
-          <span className="text-slate-500">Seri</span>
+          <span className="text-slate-400">Seri</span>
           <span
             className={`font-mono tabular-nums font-semibold ${
               pDraw === maxVal ? "text-slate-100" : "text-slate-400"

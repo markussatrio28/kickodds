@@ -62,7 +62,7 @@ export default async function CompetitionPage({
         <section className="lg:col-span-7 rounded-2xl border border-slate-800 bg-[#111827] p-4 sm:p-5">
           <h2 className="text-sm font-bold text-white mb-3">Klasemen Sementara</h2>
           {standings.length === 0 ? (
-            <p className="text-xs text-slate-500 py-6 text-center">
+            <p className="text-xs text-slate-400 py-6 text-center">
               Klasemen belum tersedia untuk kompetisi ini.
             </p>
           ) : (

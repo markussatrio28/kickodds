@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
+from urllib.parse import urlsplit
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 
@@ -168,15 +169,18 @@ def is_dini_hari_wib(dt: datetime) -> bool:
 
 
 def extract_domain(url: str | None) -> str:
-    if not url:
+    if not url or any(ord(char) < 32 or ord(char) == 127 for char in url):
         return ""
-    u = url.strip().lower()
-    if "://" in u:
-        u = u.split("://", 1)[1]
-    host = u.split("/", 1)[0].split(":", 1)[0]
-    if host.startswith("www."):
-        host = host[4:]
-    return host
+    try:
+        parsed = urlsplit(url.strip())
+        if parsed.scheme.lower() not in ("http", "https") or not parsed.netloc or parsed.username or parsed.password:
+            return ""
+        host = (parsed.hostname or "").lower().removeprefix("www.")
+        if not host or not host.isascii() or parsed.port is not None and not (1 <= parsed.port <= 65535):
+            return ""
+        return host
+    except ValueError:
+        return ""
 
 
 def is_whitelisted_url(url: str | None) -> tuple[bool, str, str]:

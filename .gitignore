@@ -21,6 +21,7 @@ web/*.tsbuildinfo
 *.log
 .DS_Store
 Thumbs.db
+supabase/.temp/
 worker/.cache/
 data/*.db
 data/*.db-wal

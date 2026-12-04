@@ -15,6 +15,15 @@ from sources.openfootball import load_historical_matches, normalize_team_name
 
 def _upsert_match(conn, m: dict[str, Any]) -> None:
     now = utc_now().isoformat()
+    identity = ("home_id", "away_id", "season", "competition_code", "kickoff_utc")
+    previous = conn.execute("SELECT * FROM matches WHERE id=?", (m["id"],)).fetchone()
+    corrected = previous is not None and any(previous[k] != m[k] for k in identity)
+    ext_ids = dict(m.get("ext_ids") or {})
+    previous_ext = json.loads(previous["ext_ids"] or "{}") if previous else {}
+    if corrected:
+        ext_ids["prediction_valid_after"] = now
+    elif previous_ext.get("prediction_valid_after"):
+        ext_ids["prediction_valid_after"] = previous_ext["prediction_valid_after"]
     conn.execute(
         """
         INSERT INTO matches (
@@ -23,6 +32,8 @@ def _upsert_match(conn, m: dict[str, Any]) -> None:
           leg, agg_home, agg_away, ext_ids, updated_at
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET
+          home_id=excluded.home_id, away_id=excluded.away_id,
+          season=excluded.season, competition_code=excluded.competition_code,
           matchday=COALESCE(excluded.matchday, matches.matchday),
           stage=COALESCE(excluded.stage, matches.stage),
           kickoff_utc=excluded.kickoff_utc,
@@ -60,18 +71,49 @@ def _upsert_match(conn, m: dict[str, Any]) -> None:
             m.get("leg"),
             m.get("agg_home"),
             m.get("agg_away"),
-            json.dumps(m.get("ext_ids") or {}),
+            json.dumps(ext_ids),
             now,
         ),
     )
 
+    if corrected:
+        conn.execute(
+            "UPDATE matches SET status=?, home_score=?, away_score=?, venue=?, city=?, referee=?, leg=?, agg_home=?, agg_away=? WHERE id=?",
+            (m["status"], m.get("home_score"), m.get("away_score"), m.get("venue"), m.get("city"), m.get("referee"), m.get("leg"), m.get("agg_home"), m.get("agg_away"), m["id"]),
+        )
+        # Preserve prediction archive, but never expose it as current after identity correction.
+        conn.execute("DELETE FROM evaluations WHERE match_id=?", (m["id"],))
+        conn.execute("UPDATE predictions SET is_latest=0 WHERE match_id=?", (m["id"],))
+        conn.execute("DELETE FROM lineups WHERE match_id=?", (m["id"],))
+        conn.execute("DELETE FROM head_to_head WHERE match_id=?", (m["id"],))
+        conn.execute("DELETE FROM team_form WHERE match_ref=?", (m["id"],))
 
-def _fetch_summary_task(espn_slug: str, event_id: str, match_id: str) -> tuple[str, dict[str, Any] | None]:
-    c = EspnClient(timeout=12.0)
+
+def _fetch_summary_task(espn_slug: str, event_id: str, match_id: str, client: EspnClient | None = None) -> tuple[str, dict[str, Any] | None]:
+    c = client or EspnClient(timeout=12.0)
     try:
         return match_id, c.fetch_match_summary(espn_slug, event_id)
     finally:
-        c.close()
+        if client is None:
+            c.close()
+
+
+def _valid_h2h(past: dict[str, Any], target: dict[str, Any]) -> bool:
+    """Date-only history cannot prove order within target's calendar day."""
+    event_id = str(past.get("id") or past.get("event_id") or "")
+    if event_id and event_id == str(target["id"]).removeprefix("espn_"):
+        return False
+    raw = past.get("kickoff_utc") or past.get("past_date") or past.get("date")
+    if not raw:
+        return False
+    cutoff = datetime.fromisoformat(target["kickoff_utc"].replace("Z", "+00:00"))
+    if len(raw) == 10:
+        return raw < cutoff.date().isoformat()
+    try:
+        dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        return dt.tzinfo is not None and dt < cutoff
+    except ValueError:
+        return False
 
 
 def _populate_historical_h2h(conn, extra_matches: list[dict[str, Any]] | None = None) -> int:
@@ -87,7 +129,7 @@ def _populate_historical_h2h(conn, extra_matches: list[dict[str, Any]] | None = 
 
     rows = conn.execute(
         """
-        SELECT m.id, th.name AS home_name, ta.name AS away_name
+        SELECT m.id, m.kickoff_utc, th.name AS home_name, ta.name AS away_name
         FROM matches m
         JOIN teams th ON th.id = m.home_id
         JOIN teams ta ON ta.id = m.away_id
@@ -99,7 +141,8 @@ def _populate_historical_h2h(conn, extra_matches: list[dict[str, Any]] | None = 
         hk = normalize_team_name(r["home_name"])
         ak = normalize_team_name(r["away_name"])
         k = tuple(sorted([hk, ak]))
-        past = pair_index.get(k) or []
+        past = [pm for pm in pair_index.get(k, []) if _valid_h2h(pm, r)]
+        past.sort(key=lambda pm: pm.get("kickoff_utc") or pm["date"])
         for pm in past[-6:]:
             try:
                 conn.execute(
@@ -110,7 +153,7 @@ def _populate_historical_h2h(conn, extra_matches: list[dict[str, Any]] | None = 
                     """,
                     (
                         r["id"],
-                        f"{pm['date']}T15:00:00+00:00",
+                        pm.get("kickoff_utc") or pm["date"],
                         pm["competition_code"],
                         pm["home"],
                         pm["away"],
@@ -124,7 +167,7 @@ def _populate_historical_h2h(conn, extra_matches: list[dict[str, Any]] | None = 
     return inserted
 
 
-def run(days_back: int = 3, days_ahead: int = 7) -> dict[str, int]:
+def run(days_back: int = 3, days_ahead: int = 7, fixtures_only: bool = False) -> dict[str, int]:
     init_db()
     espn = EspnClient()
     total_matches = 0
@@ -143,6 +186,8 @@ def run(days_back: int = 3, days_ahead: int = 7) -> dict[str, int]:
                     all_matches.append(m)
                 total_matches += len(matches)
 
+                if fixtures_only:
+                    continue
                 st_teams, st_rows = espn.fetch_standings(code)
                 for t in st_teams:
                     upsert_team(conn, t)
@@ -169,6 +214,11 @@ def run(days_back: int = 3, days_ahead: int = 7) -> dict[str, int]:
                 total_standings += len(st_rows)
                 print(f"[fixtures] {code}: {len(matches)} matches, {len(st_rows)} standings rows")
 
+        if fixtures_only:
+            with get_conn() as conn:
+                log_pipeline_run(conn, "ingest_fixtures", "OK", f"fixtures_only; matches={total_matches}; coverage={len(COMPETITIONS)} competitions; failures=0")
+            return {"matches": total_matches, "standings": 0, "forms": 0, "lineups": 0}
+
         # Fetch detailed match summaries concurrently (last 5 form, lineups, referee, H2H)
         summaries: dict[str, dict[str, Any]] = {}
         tasks = [
@@ -177,7 +227,7 @@ def run(days_back: int = 3, days_ahead: int = 7) -> dict[str, int]:
             if m.get("ext_ids", {}).get("espn")
         ]
         with ThreadPoolExecutor(max_workers=8) as pool:
-            futs = [pool.submit(_fetch_summary_task, slug, eid, mid) for slug, eid, mid in tasks]
+            futs = [pool.submit(_fetch_summary_task, slug, eid, mid, client=espn) for slug, eid, mid in tasks]
             for fut in as_completed(futs):
                 mid, res = fut.result()
                 if res:
@@ -275,24 +325,6 @@ def run(days_back: int = 3, days_ahead: int = 7) -> dict[str, int]:
                         )
                     lineups_saved += 1
 
-                for inj in s.get("injuries") or []:
-                    exists = conn.execute("SELECT 1 FROM teams WHERE id = ?", (inj["team_id"],)).fetchone()
-                    if not exists:
-                        continue
-                    conn.execute(
-                        """
-                        INSERT INTO availability (team_id, player_name, type, detail, importance, source, source_url, updated_at)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                        ON CONFLICT(team_id, player_name) DO UPDATE SET
-                          type=excluded.type, detail=excluded.detail, updated_at=excluded.updated_at
-                        """,
-                        (
-                            inj["team_id"], inj["player_name"], inj["type"],
-                            inj["detail"], inj["importance"], inj["source"],
-                            inj.get("source_url"), now,
-                        ),
-                    )
-
                 for art in s.get("news") or []:
                     ok, dom, label = is_whitelisted_url(art["url"])
                     if not ok:
@@ -328,12 +360,14 @@ def run(days_back: int = 3, days_ahead: int = 7) -> dict[str, int]:
 
             xg_tasks = []
             for mr in missing_xg_rows:
+                if mr["match_ref"] in summaries:
+                    continue
                 eid = mr["match_ref"].replace("espn_", "")
                 slug = COMP_BY_CODE[mr["competition_code"]]["espn_slug"]
                 xg_tasks.append((slug, eid, mr["match_ref"]))
 
             with ThreadPoolExecutor(max_workers=8) as pool:
-                futs = [pool.submit(_fetch_summary_task, sl, eid, mref) for sl, eid, mref in xg_tasks]
+                futs = [pool.submit(_fetch_summary_task, sl, eid, mref, client=espn) for sl, eid, mref in xg_tasks]
                 xg_results = [fut.result() for fut in as_completed(futs)]
 
             with get_conn() as conn:
@@ -357,6 +391,10 @@ def run(days_back: int = 3, days_ahead: int = 7) -> dict[str, int]:
                 "forms": forms_saved,
                 "lineups": lineups_saved,
             }
+    except Exception as exc:
+        with get_conn() as conn:
+            log_pipeline_run(conn, "ingest_fixtures", "ERROR", f"incomplete snapshot; {type(exc).__name__}: {exc}")
+        raise
     finally:
         espn.close()
 

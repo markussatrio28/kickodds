@@ -42,6 +42,7 @@ class ResearchResult(BaseModel):
     away_lambda_mult: float = 1.0
     conclusion_id: str = ""
     used_llm: bool = False
+    audit: dict[str, Any] = Field(default_factory=lambda: {"mode": "nlp", "attempts": []})
 
 
 # Rules for deterministic NLP extraction from real whitelisted news headlines
@@ -149,9 +150,12 @@ _GEMINI_CIRCUIT_OPEN = False
 def _call_gemini(
     match_ctx: dict[str, Any],
     news_items: list[dict[str, Any]],
+    audit: dict[str, Any] | None = None,
 ) -> ResearchResult | None:
     """Gemini 3 Flash-Lite structured JSON call with model fallback & quota circuit breaker."""
     global _GEMINI_CIRCUIT_OPEN
+    audit = audit if audit is not None else {}
+    audit.update(mode="nlp", attempts=[])
     if _GEMINI_CIRCUIT_OPEN:
         return None
     api_key = os.environ.get("GEMINI_API_KEY", "").strip()
@@ -194,12 +198,14 @@ def _call_gemini(
         },
     }
 
+    audit.update(request=payload, candidate_models=candidate_models, mode="llm_attempted")
     allowed_urls = {n["url"] for n in news_items}
     rate_limited = 0
     for model_name in candidate_models:
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={api_key}"
         try:
             r = httpx.post(url, json=payload, timeout=18.0)
+            audit["attempts"].append({"model": model_name, "status": r.status_code, "raw_response": r.text})
             if r.status_code == 429:
                 rate_limited += 1
                 if rate_limited >= 2:
@@ -223,8 +229,10 @@ def _call_gemini(
                 away_lambda_mult=am,
                 conclusion_id=str(parsed.get("conclusion_id") or "")[:240],
                 used_llm=True,
+                audit={**audit, "mode": "llm"},
             )
-        except Exception:
+        except Exception as exc:
+            audit["attempts"].append({"model": model_name, "error_type": type(exc).__name__})
             continue
     return None
 
@@ -238,9 +246,10 @@ def analyze_qualitative(
     allow_llm: bool = True,
 ) -> ResearchResult:
     """Run Layer 2 research: Gemini API if key set & allow_llm, else deterministic NLP over whitelist news."""
+    audit = {"mode": "nlp", "attempts": [], "allow_llm": allow_llm}
     combined_news = home_news[:5] + away_news[:5]
     if allow_llm and os.environ.get("GEMINI_API_KEY", "").strip() and combined_news:
-        gem = _call_gemini(match_ctx, combined_news)
+        gem = _call_gemini(match_ctx, combined_news, audit)
         if gem is not None:
             return gem
 
@@ -292,58 +301,8 @@ def analyze_qualitative(
         away_lambda_mult=am,
         conclusion_id="",
         used_llm=False,
+        audit=audit,
     )
 
 
-def build_consistent_conclusion_id(
-    home_name: str,
-    away_name: str,
-    comp_name: str,
-    p_home: int,
-    p_draw: int,
-    p_away: int,
-    primary_score: str,
-    confidence: str,
-    home_form_pts: int | None,
-    away_form_pts: int | None,
-    home_rank: int | None,
-    away_rank: int | None,
-    key_qual_note: str | None = None,
-) -> str:
-    """Compose a natural Bahasa Indonesia conclusion strictly aligned with final 1X2 & score (PRD §9.4)."""
-    from model.dixon_coles import dominant_1x2
-
-    dom = dominant_1x2(p_home, p_draw, p_away)
-    if dom == "H":
-        lead = (
-            f"{home_name} diunggulkan kuat meraih kemenangan kandang atas {away_name} ({p_home}%)"
-            if p_home >= 55
-            else f"{home_name} sedikit lebih diunggulkan di kandang melawan {away_name} ({p_home}% vs {p_away}%)"
-        )
-    elif dom == "A":
-        lead = (
-            f"Meski bermain tandang, {away_name} lebih diunggulkan mengatasi {home_name} ({p_away}%)"
-            if p_away >= 52
-            else f"{away_name} unggul tipis secara probabilitas tandang atas {home_name} ({p_away}% vs {p_home}%)"
-        )
-    else:
-        lead = f"Pertandingan {home_name} kontra {away_name} berimbang ketat ({p_home}% vs {p_away}%) dengan peluang seri signifikan ({p_draw}%)"
-
-    # Evidence sentence from form & standings
-    ev_parts: list[str] = []
-    if home_form_pts is not None and away_form_pts is not None:
-        ev_parts.append(f"tren 5 laga terakhir ({home_name} {home_form_pts}/15 poin vs {away_name} {away_form_pts}/15 poin)")
-    if home_rank is not None and away_rank is not None:
-        ev_parts.append(f"posisi klasemen {comp_name} (#{home_rank} vs #{away_rank})")
-
-    mid = ""
-    if ev_parts:
-        mid = " Hal ini didukung oleh " + " serta ".join(ev_parts) + "."
-
-    qual_tail = ""
-    if key_qual_note:
-        clean_note = key_qual_note.strip().rstrip(".:\"' ")
-        if clean_note:
-            qual_tail = f" Catatan berita: {clean_note}."
-    end = f" Skor paling mungkin adalah {primary_score} dengan tingkat keyakinan {confidence.lower()}."
-    return (lead + "." + mid + qual_tail + end).replace("..", ".")
+from model.conclusion import build_consistent_conclusion_id

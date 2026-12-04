@@ -1,4 +1,4 @@
-"""OpenFootball CC0 historical match dataset (top 5 leagues + 5 European feeder leagues).
+"""OpenFootball CC0 historical match dataset (top 5 leagues + PT/NL/AT feeders).
 
 Provides 100%-aligned canonical team keys across OpenFootball and ESPN.
 """
@@ -17,12 +17,11 @@ from config import CACHE_DIR, COMPETITIONS, HISTORICAL_SEASONS
 
 OPENFOOTBALL_BASE = "https://raw.githubusercontent.com/openfootball/football.json/master"
 
-# Extra European leagues in OpenFootball so UCL/UEL/UECL clubs have real 3-season Elo & attack/defense!
+# ponytail: only PT/NL/AT cover all HISTORICAL_SEASONS; add TR/BE when upstream fills 2023-24.
+# Verified via https://api.github.com/repos/openfootball/football.json/contents/2023-24?ref=master
 EXTRA_EURO_LEAGUES = [
     ("PT1", "pt.1"),
     ("NL1", "nl.1"),
-    ("TR1", "tr.1"),
-    ("BE1", "be.1"),
     ("AT1", "at.1"),
 ]
 
@@ -256,13 +255,16 @@ def load_historical_matches(
                     url = f"{OPENFOOTBALL_BASE}/{season}/{of_slug}.json"
                     try:
                         r = client.get(url)
-                        if r.status_code == 200:
-                            data = r.json()
-                            cache_file.write_text(json.dumps(data), encoding="utf-8")
-                    except Exception:
-                        continue
-                if not data:
-                    continue
+                        if r.status_code != 200:
+                            raise RuntimeError(f"HTTP {r.status_code}")
+                        data = r.json()
+                        if not isinstance(data, dict) or not isinstance(data.get("matches"), list):
+                            raise ValueError("missing matches")
+                        cache_file.write_text(json.dumps(data), encoding="utf-8")
+                    except Exception as exc:
+                        raise RuntimeError(f"OpenFootball incomplete history: {season}/{of_slug}") from exc
+                if not isinstance(data, dict) or not isinstance(data.get("matches"), list):
+                    raise RuntimeError(f"OpenFootball invalid history: {season}/{of_slug}")
 
                 for m in data.get("matches") or []:
                     raw_score = m.get("score")

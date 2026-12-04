@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import Image from "next/image";
 import { usePathname } from "next/navigation";
 import { BarChart3, Calendar, Info, Trophy } from "lucide-react";
 
@@ -19,7 +20,7 @@ export function Navbar() {
       <header className="sticky top-0 z-40 border-b border-slate-800/90 bg-[#090D16]/90 backdrop-blur-md">
         <div className="mx-auto flex h-14 max-w-6xl items-center justify-between px-4">
           <Link href="/" className="flex items-center gap-2.5 group">
-            <img src="/icon.svg" alt="KickOdds" className="h-8 w-8 rounded-lg" />
+            <Image src="/icon.svg" alt="KickOdds" width={32} height={32} className="h-8 w-8 rounded-lg" />
             <div className="leading-tight">
               <span className="text-base font-extrabold tracking-tight text-white group-hover:text-sky-400 transition-colors">
                 Kick<span className="text-sky-400">Odds</span>

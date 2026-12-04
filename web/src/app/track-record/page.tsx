@@ -40,8 +40,9 @@ export default async function TrackRecordPage() {
           Rekam Jejak & Kalibrasi Model
         </h1>
         <p className="mt-1 text-xs sm:text-sm text-slate-400">
-          Transparansi penuh atas performa prediksi KickOdds: uji mundur 3 musim (tanpa kebocoran data
-          masa depan) serta evaluasi langsung pertandingan terbaru.
+          Baseline historis model numerik dan evaluasi snapshot yang direkam sebelum kickoff.
+          Backtest belum menguji seluruh fitur produksi, snapshot berita, cedera, atau lineup;
+          hasil lama bukan bukti akurasi model revisi atau jaminan bebas kebocoran data.
         </p>
       </div>
 
@@ -64,28 +65,28 @@ export default async function TrackRecordPage() {
               <p className="mt-1 font-mono text-2xl font-extrabold text-emerald-400">
                 {overallBt.accuracy_1x2.toFixed(2)}%
               </p>
-              <p className="mt-1 text-[11px] text-slate-500">Target PRD: ≥ 50%</p>
+              <p className="mt-1 text-[11px] text-slate-400">Target PRD: ≥ 50%</p>
             </div>
             <div className="rounded-2xl border border-slate-800 bg-[#111827] p-4">
               <p className="text-xs text-slate-400">Akurasi Skor Tepat</p>
               <p className="mt-1 font-mono text-2xl font-extrabold text-sky-400">
                 {overallBt.accuracy_score.toFixed(2)}%
               </p>
-              <p className="mt-1 text-[11px] text-slate-500">Target PRD: ≥ 10%</p>
+              <p className="mt-1 text-[11px] text-slate-400">Target PRD: ≥ 10%</p>
             </div>
             <div className="rounded-2xl border border-slate-800 bg-[#111827] p-4">
               <p className="text-xs text-slate-400">Brier Score (1X2)</p>
               <p className="mt-1 font-mono text-2xl font-extrabold text-white">
                 {overallBt.brier_score.toFixed(4)}
               </p>
-              <p className="mt-1 text-[11px] text-slate-500">Lebih kecil lebih baik (≤ 0,21)</p>
+              <p className="mt-1 text-[11px] text-slate-400">Lebih kecil lebih baik (≤ 0,21)</p>
             </div>
             <div className="rounded-2xl border border-slate-800 bg-[#111827] p-4">
               <p className="text-xs text-slate-400">Log-Loss</p>
               <p className="mt-1 font-mono text-2xl font-extrabold text-slate-200">
                 {overallBt.log_loss.toFixed(4)}
               </p>
-              <p className="mt-1 text-[11px] text-slate-500">Acak seragam = 1,0986</p>
+              <p className="mt-1 text-[11px] text-slate-400">Acak seragam = 1,0986</p>
             </div>
           </div>
 
@@ -283,7 +284,7 @@ export default async function TrackRecordPage() {
                       <td className="py-2.5 px-2 text-center font-mono text-sky-300">
                         {m.evaluation?.predicted_score}
                         {m.prediction && (
-                          <span className="block text-[10px] text-slate-500">
+                          <span className="block text-[10px] text-slate-400">
                             {m.prediction.p_home}/{m.prediction.p_draw}/{m.prediction.p_away}
                           </span>
                         )}

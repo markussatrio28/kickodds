@@ -13,7 +13,7 @@ const STATUS_BADGE: Record<MatchListItem["status"], { label: string; cls: string
   SCHEDULED: { label: "Terjadwal", cls: "text-slate-400" },
   LINEUP_READY: { label: "Lineup Resmi", cls: "text-emerald-400 font-semibold" },
   LIVE: { label: "LIVE", cls: "text-rose-400 font-bold animate-pulse" },
-  FINISHED: { label: "Selesai", cls: "text-slate-500" },
+  FINISHED: { label: "Selesai", cls: "text-slate-400" },
   POSTPONED: { label: "Ditunda", cls: "text-amber-400" },
 };
 
@@ -58,9 +58,8 @@ export function MatchCard({
   }
 
   return (
-    <Link
-      href={`/match/${encodeURIComponent(match.id)}`}
-      className="group flex flex-col justify-between rounded-xl border border-slate-800/90 bg-[#111724] p-3.5 sm:p-4 transition-colors hover:border-slate-600 hover:bg-[#151D2E] focus-visible:outline-2 focus-visible:outline-sky-400"
+    <div
+      className="group relative flex flex-col justify-between rounded-xl border border-slate-800/90 bg-[#111724] p-3.5 sm:p-4 transition-colors hover:border-slate-600 hover:bg-[#151D2E] focus-visible:outline-2 focus-visible:outline-sky-400"
     >
       {/* Top Row: Time WIB + League (optional) + Confidence / Status */}
       <div className="flex items-center justify-between gap-2 text-[11px] mb-3">
@@ -122,6 +121,7 @@ export function MatchCard({
 
       {/* Middle Scoreboard Rows: Full club names readable on 360px mobile! */}
       <div className="grid grid-cols-[1fr_auto] items-center gap-3 mb-3.5">
+        <Link href={`/match/${encodeURIComponent(match.id)}`} aria-label={`${match.home.name} vs ${match.away.name}`} className="absolute inset-0 rounded-xl" />
         <div className="space-y-2 min-w-0">
           {/* Home Team Row */}
           <div className="flex items-center gap-2.5 min-w-0">
@@ -146,8 +146,9 @@ export function MatchCard({
                 type="button"
                 onClick={(e) => onToggleFavTeam(match.home.id, e)}
                 aria-label={`Favoritkan ${match.home.name}`}
-                className={`p-0.5 rounded transition-colors ${
-                  homeFav ? "text-amber-400" : "text-slate-600 hover:text-slate-300"
+                aria-pressed={homeFav}
+                className={`relative z-10 inline-flex h-11 w-11 shrink-0 items-center justify-center rounded transition-colors ${
+                  homeFav ? "text-amber-400" : "text-slate-400 hover:text-slate-200"
                 }`}
               >
                 <Star className={`h-3.5 w-3.5 ${homeFav ? "fill-amber-400" : ""}`} />
@@ -178,8 +179,9 @@ export function MatchCard({
                 type="button"
                 onClick={(e) => onToggleFavTeam(match.away.id, e)}
                 aria-label={`Favoritkan ${match.away.name}`}
-                className={`p-0.5 rounded transition-colors ${
-                  awayFav ? "text-amber-400" : "text-slate-600 hover:text-slate-300"
+                aria-pressed={awayFav}
+                className={`relative z-10 inline-flex h-11 w-11 shrink-0 items-center justify-center rounded transition-colors ${
+                  awayFav ? "text-amber-400" : "text-slate-400 hover:text-slate-200"
                 }`}
               >
                 <Star className={`h-3.5 w-3.5 ${awayFav ? "fill-amber-400" : ""}`} />
@@ -237,7 +239,7 @@ export function MatchCard({
             awayLabel={match.away.abbreviation}
             compact
           />
-          <div className="mt-2 flex items-center justify-between text-[10px] text-slate-500 font-mono">
+          <div className="mt-2 flex items-center justify-between text-[10px] text-slate-400 font-mono">
             <span>
               xG Model: {pred.lambda_home.toFixed(2)} – {pred.lambda_away.toFixed(2)}
             </span>
@@ -247,10 +249,10 @@ export function MatchCard({
           </div>
         </div>
       ) : (
-        <div className="pt-2 border-t border-slate-800/80 text-xs text-slate-500">
+        <div className="pt-2 border-t border-slate-800/80 text-xs text-slate-400">
           Menghitung probabilitas…
         </div>
       )}
-    </Link>
+    </div>
   );
 }

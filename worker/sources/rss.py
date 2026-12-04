@@ -13,7 +13,7 @@ import httpx
 
 from config import RSS_FEEDS, is_whitelisted_url, utc_now
 
-HEADERS = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"}
+HEADERS = {"User-Agent": "KickOdds/1.0 RSS reader"}
 TAG_RE = re.compile(r"<[^>]+>")
 
 # Targeted injury/suspension/squad Google News RSS restricted strictly to PRD §7.1 whitelist domains
@@ -60,10 +60,10 @@ def fetch_rss_articles(max_per_feed: int = 35) -> list[dict[str, Any]]:
             try:
                 r = client.get(feed_url)
                 if r.status_code != 200:
-                    continue
+                    raise RuntimeError(f"RSS HTTP {r.status_code}")
                 root = ET.fromstring(r.content)
-            except Exception:
-                continue
+            except Exception as exc:
+                raise RuntimeError("RSS incomplete snapshot; source failed") from exc
 
             items = root.findall(".//item") or root.findall(".//{http://www.w3.org/2005/Atom}entry")
             for item in items[:max_per_feed]:
@@ -108,10 +108,10 @@ def fetch_rss_articles(max_per_feed: int = 35) -> list[dict[str, Any]]:
             try:
                 r = client.get(gn_url)
                 if r.status_code != 200:
-                    continue
+                    raise RuntimeError(f"RSS HTTP {r.status_code}")
                 root = ET.fromstring(r.content)
-            except Exception:
-                continue
+            except Exception as exc:
+                raise RuntimeError("RSS incomplete snapshot; source failed") from exc
             for item in root.findall(".//item")[:40]:
                 src_el = item.find("source")
                 src_url = (src_el.attrib.get("url") or "").strip() if src_el is not None else ""

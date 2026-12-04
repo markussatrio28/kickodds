@@ -1,0 +1,58 @@
+name: KickOdds — Quality gates
+
+on:
+  pull_request:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  quality:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      KICKODDS_DB_PATH: ${{ runner.temp }}/kickodds-tests.db
+      SUPABASE_URL: " "
+      NEXT_PUBLIC_SUPABASE_URL: " "
+      SUPABASE_ANON_KEY: " "
+      NEXT_PUBLIC_SUPABASE_ANON_KEY: " "
+      SUPABASE_SERVICE_ROLE_KEY: " "
+      SUPABASE_SECRET_KEY: " "
+      GEMINI_API_KEY: " "
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: worker/requirements.txt
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: pip install -r worker/requirements.txt
+      - name: Python regressions
+        working-directory: worker
+        run: python tests/run_offline.py
+      - name: SQL transaction and privilege regressions (local WASM PostgreSQL)
+        run: |
+          npm install --prefix "$RUNNER_TEMP/kickodds-pg" --no-save --no-audit --no-fund @electric-sql/pglite@0.3.14
+          PGLITE_MODULE="$RUNNER_TEMP/kickodds-pg/node_modules/@electric-sql/pglite/dist/index.js" node worker/tests/sync_sql_audit.mjs
+      - run: npm ci
+        working-directory: web
+      - name: Web regressions
+        working-directory: web
+        run: npm test
+      - name: Lint
+        working-directory: web
+        run: npm run lint
+      - name: Production build and typecheck
+        working-directory: web
+        run: npm run build
+      - name: Dependency audit
+        working-directory: web
+        run: npm audit --omit=dev --audit-level=high

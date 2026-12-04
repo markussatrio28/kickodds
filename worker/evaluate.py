@@ -15,12 +15,30 @@ def run() -> dict[str, int]:
     now_iso = utc_now().isoformat()
 
     with get_conn() as conn:
+        # Raw prediction archives stay intact; invalid derived metrics do not.
+        conn.execute("""
+            DELETE FROM evaluations WHERE NOT EXISTS (
+                SELECT 1 FROM matches m JOIN predictions p ON p.id = evaluations.prediction_id
+                WHERE m.id = evaluations.match_id AND p.match_id = m.id
+                  AND m.status = 'FINISHED' AND m.home_score IS NOT NULL AND m.away_score IS NOT NULL
+                  AND julianday(p.created_at) < julianday(m.kickoff_utc)
+                  AND julianday(p.created_at) >= julianday(COALESCE(json_extract(m.ext_ids,'$.prediction_valid_after'),'0001-01-01'))
+                  AND p.model_source NOT LIKE '%backfill%' AND p.model_source NOT LIKE '%live%' AND p.model_source != 'invalidated-fixture'
+            )
+        """)
         rows = conn.execute(
             """
             SELECT m.id AS match_id, m.competition_code, m.home_score, m.away_score,
                    p.id AS prediction_id, p.p_home, p.p_draw, p.p_away, p.top_scores
             FROM matches m
-            JOIN predictions p ON p.match_id = m.id AND p.is_latest = 1
+            JOIN predictions p ON p.id = (
+                SELECT p0.id FROM predictions p0
+                WHERE p0.match_id = m.id
+                  AND julianday(p0.created_at) < julianday(m.kickoff_utc)
+                  AND julianday(p0.created_at) >= julianday(COALESCE(json_extract(m.ext_ids,'$.prediction_valid_after'),'0001-01-01'))
+                  AND p0.model_source NOT LIKE '%backfill%' AND p0.model_source NOT LIKE '%live%' AND p0.model_source != 'invalidated-fixture'
+                ORDER BY julianday(p0.created_at) DESC, p0.id DESC LIMIT 1
+            )
             WHERE m.status = 'FINISHED'
               AND m.home_score IS NOT NULL
               AND m.away_score IS NOT NULL

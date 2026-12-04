@@ -1,36 +1,75 @@
-# KickOdds — Analisis & Prediksi Pertandingan Sepak Bola Eropa (Rp0/bln)
+# KickOdds — Analisis pertandingan sepak bola
 
-Aplikasi web responsif (laptop & ponsel, PWA) untuk menampilkan **jadwal pertandingan dalam WIB** beserta **probabilitas Menang / Seri / Kalah**, **distribusi prediksi skor**, **perbandingan kekuatan tim**, dan **alasan berbasis data & riset berita terverifikasi** untuk 8 kompetisi besar Eropa:
+Jadwal WIB, probabilitas 1X2, skor model, dan konteks berita untuk UCL, UEL, UECL, EPL, Bundesliga, Ligue 1, Serie A, dan La Liga. Alat informasi, bukan jaminan hasil atau layanan taruhan.
 
-`UCL` · `UEL` · `UECL` · `EPL` · `Bundesliga` · `Ligue 1` · `Serie A` · `La Liga`
+## Stack
 
-> **Non-Taruhan:** Murni alat analisis & informasi. Tidak ada odds bandar, tidak ada iklan/afiliasi judi, gratis, dan tanpa login.
+- `web/`: Next.js App Router, React, Tailwind CSS, SQLite atau Supabase REST.
+- `worker/`: Python, Dixon–Coles, Elo, form historis, riset berita opsional.
+- SQLite merupakan state kerja. Runner GitHub yang baru memulihkan state dari Supabase sebelum memproses data. Database/prediksi bukan cache yang boleh hilang.
+- Web memilih Supabase jika konfigurasinya lengkap; jika tidak, SQLite. Kegagalan cloud **tidak** otomatis memakai data lokal lama.
 
----
+## Batas validasi model
 
-## Arsitektur (v3)
+Evaluasi prospektif hanya menggunakan prediksi yang benar-benar direkam **sebelum kickoff**. Backfill bukan prediksi pra-laga. Metrik lama dari versi sebelum perbaikan audit tidak dapat dijadikan bukti akurasi live.
 
-- **Frontend (`web/`)**: Next.js 15 (App Router), Tailwind CSS v4, Lucide Icons, PWA (`manifest.json` + `sw.js`).
-  - Pengelompokan jadwal per Tanggal WIB → per Kompetisi (bisa di-collapse).
-  - Filter cepat **🔥 Keyakinan Tinggi (≥ 60%)** & **⭐ Tim Favorit** (`localStorage`, tanpa login).
-  - Grafik **Perbandingan Kekuatan Data** (Elo, xG Model, Poin 5 Laga, Produktivitas Gol, Klasemen) & matriks distribusi skor.
-  - Skeleton loading & error boundary bawaan.
-- **Worker & Mesin Prediksi (`worker/`)**: Python 3.10+
-  - **Lapis 1 (Statistik Mendalam)**: Model **Dixon-Coles** (Kandang/Tandang terpisah) + **Club Elo** dinamis atas **9.700+ laga** (10 liga Eropa OpenFootball CC0 + seluruh laga selesai musim 2025–2027 ESPN termasuk UCL/UEL/UECL) + **Form 5 Laga Disesuaikan Kekuatan Lawan** (*Points Above Expectation* & xG berbasis tembakan) + atmosfer kandang malam Eropa + deteksi rotasi lineup resmi + cedera/skorsing.
-  - **Lapis 2 (Riset Kualitatif)**: Ekstraksi isu dari media olahraga whitelist (BBC Sport, The Guardian, Sky Sports, ESPN FC, GOAL). Otomatis memakai **Gemini API** jika `GEMINI_API_KEY` diisi, atau fallback **NLP deterministik** (Rp0 tanpa key). Dibatasi ketat **±15% λ** & wajib sitasi URL valid.
-  - **Lapis 3 (Kalibrasi & Evaluasi)**: *Temperature scaling* (`T = 1,12`), backtest walk-forward 5.600+ laga (2023–2027) lengkap per tingkat keyakinan, serta evaluasi otomatis setiap laga selesai.
-- **Database**: Dual-adapter **Supabase PostgreSQL** (via PostgREST, tanpa library tambahan) dengan fallback **SQLite lokal** (`data/kickodds.db`).
-- **Otomasi (`.github/workflows/`)**: `update_all.yml` (tiap 3 jam) dan `backtest.yml` (bulanan). Wajib mengisi GitHub Actions Secrets: `SUPABASE_URL` dan `SUPABASE_SERVICE_ROLE_KEY` (opsional `GEMINI_API_KEY`).
+Backtest menguji komponen numerik yang dapat direkonstruksi dari histori. Berita, roster cedera, dan waktu penerbitan lineup historis tidak lengkap; backtest bukan validasi semua fitur produksi. Temperatur tetap bukan hasil optimasi holdout. Jangan mengklaim zero leakage atau akurasi tertentu tanpa snapshot dan evaluasi baru.
 
-## Cara Menjalankan Lokal
+Ekstraksi cedera dari headline dinonaktifkan: nama klub, pelatih, berita pemulihan, dan negasi bukan status pemain terverifikasi. Berita tetap dapat ditampilkan sebagai berita.
 
-```powershell
-# 1. Jalankan unit test & pipeline lengkap (+ sync ke Supabase bila .env terisi)
-cd D:\KickOdds\worker
-python tests\test_pipeline.py -v
-python run_all.py --force
+## Verifikasi offline
 
-# 2. Jalankan web app
-cd D:\KickOdds\web
+```bash
+cd worker
+python tests/run_offline.py
+cd ../web
+npm ci
+npm test
+npm run lint
+npm run build
+npm audit --omit=dev --audit-level=high
+```
+
+Build melakukan pembacaan data saat prerender. Untuk build tanpa layanan cloud, kosongkan/override seluruh `SUPABASE_*` dan `NEXT_PUBLIC_SUPABASE_*` terkait, serta gunakan `KICKODDS_DB_PATH` salinan pengujian. CI quality tidak memakai secrets produksi.
+
+## Menjalankan lokal
+
+```bash
+cd web
 npm run dev
 ```
+
+Konfigurasi contoh: `.env.example`. Rahasia worker hanya di lingkungan server/GitHub Secrets. Jangan memakai service-role/secret key sebagai variabel `NEXT_PUBLIC_*`.
+
+**Perintah di bawah mengambil data eksternal dan dapat menulis Supabase bila kredensial tersedia. Bukan perintah test. Jalankan setelah migrasi dan backup selesai.**
+
+```bash
+cd worker
+python run_all.py --skip-backtest
+python run_all.py --lineups-only
+```
+
+Mode lineup memperbarui status dan lineup menjelang kickoff, tanpa backtest penuh. GitHub schedule best-effort, bukan real-time. Frekuensi lebih rapat dapat memakai kuota Actions/API; biaya nol tidak dijamin.
+
+## State, migrasi, dan pemulihan
+
+Baca [`docs/AUDIT-IMPLEMENTATION.md`](docs/AUDIT-IMPLEMENTATION.md) sebelum rollout. Migrasi baru wajib diterapkan dan diverifikasi di staging sebelum worker baru diaktifkan. Sync baru harus gagal jika RPC/skema belum sesuai—jangan mengembalikan mode upsert lama untuk melewati error.
+
+```bash
+cd worker
+# Inspect saja; tidak menulis DB.
+python repair_data.py
+# Membuat salinan terkoreksi; sumber tetap arsip asli. Output harus belum ada.
+python repair_data.py --source ../data/kickodds.db --output ../data/kickodds-corrected.db
+```
+
+Repair mengeluarkan H2H tanggal sama/masa depan, availability tanpa provenance, evaluasi pascakickoff, dan backtest versi lama dari salinan. Prediksi mentah tetap disimpan. Salinan **tidak otomatis** menggantikan database aktif atau disinkronkan ke cloud.
+
+`state.py` hanya memulihkan ke path baru. DB lokal berisi perubahan belum tersinkron tidak boleh ditimpa dengan snapshot cloud. Gunakan `KICKODDS_DB_PATH` baru, simpan DB asli, dan rekonsiliasi manual. `--bootstrap` hanya untuk proyek cloud yang benar-benar kosong pada setup pertama.
+
+## Otomasi
+
+- `quality.yml`: unit test, web regression, lint, build, dependency audit pada PR/push.
+- `update_all.yml`: update penuh setiap tiga jam; refresh ringan di slot sela. Kedua jalur tetap prospektif.
+- `backtest.yml`: backtest bulanan.
+- Semua penulis memakai concurrency group bersama. Jika sync gagal, artifact state disimpan untuk pemulihan manual; jangan diabaikan lalu dianggap seluruh run sudah dipublikasikan.

@@ -2,7 +2,6 @@ import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type {
-  AvailabilityEntry,
   BacktestRow,
   EvaluationSummary,
   FormEntry,
@@ -33,7 +32,7 @@ export function getDataSource(): "supabase" | "sqlite" {
   return getSupabaseConfig() ? "supabase" : "sqlite";
 }
 
-async function sbSelect<T>(table: string, query: string, revalidateSec = 300): Promise<T[]> {
+async function sbSelect<T>(table: string, query: string, revalidateSec = 300, paginate = false): Promise<T[]> {
   const cfg = getSupabaseConfig();
   if (!cfg) throw new Error("Supabase not configured");
 
@@ -46,16 +45,24 @@ async function sbSelect<T>(table: string, query: string, revalidateSec = 300): P
     headers.Authorization = `Bearer ${cfg.anonKey}`;
   }
 
-  const res = await fetch(`${cfg.restBase}/${table}?${query}`, {
-    headers,
-    next: { revalidate: revalidateSec },
-  });
-  if (!res.ok) {
-    const body = await res.text().catch(() => "");
-    throw new Error(`Supabase GET ${table} failed (${res.status}): ${body.slice(0, 200)}`);
-  }
-  const data = await res.json();
-  return Array.isArray(data) ? (data as T[]) : [];
+  const rows: T[] = [];
+  let offset = 0;
+  do {
+    const pageQuery = paginate ? `${query}&limit=500&offset=${offset}` : query;
+    const res = await fetch(`${cfg.restBase}/${table}?${pageQuery}`, {
+      headers: paginate ? { ...headers, Prefer: "count=exact" } : headers,
+      next: { revalidate: revalidateSec },
+    });
+    if (!res.ok) throw new Error(`Supabase GET ${table} failed (${res.status})`);
+    const data = await res.json();
+    if (!Array.isArray(data)) throw new Error(`Invalid Supabase response for ${table}`);
+    rows.push(...(data as T[]));
+    if (!paginate || data.length === 0) break;
+    offset += data.length;
+    const total = res.headers.get("content-range")?.split("/")[1];
+    if (total && total !== "*" && offset >= Number(total)) break;
+  } while (true);
+  return rows;
 }
 
 function asArray<T>(val: T | T[] | null | undefined): T[] {
@@ -121,12 +128,11 @@ function mapSbMatch(r: AnyRow): MatchListItem {
   const comp = (r.competitions as AnyRow | null) ?? {};
   const home = (r.home as AnyRow | null) ?? {};
   const away = (r.away as AnyRow | null) ?? {};
-  const preds = asArray<AnyRow>(r.predictions as AnyRow | AnyRow[] | undefined);
-  const latestPredRow =
-    preds.find((p) => Boolean(p.is_latest)) ??
-    preds.sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)))[0];
+  const validAfter = Date.parse(String(safeJson<AnyRow>(r.ext_ids, {}).prediction_valid_after ?? "0001-01-01"));
+  const preds = asArray<AnyRow>(r.predictions as AnyRow | AnyRow[] | undefined).filter(p => Date.parse(String(p.created_at)) < Date.parse(String(r.kickoff_utc)) && Date.parse(String(p.created_at)) >= validAfter && !/(backfill|live|invalidated-fixture)/i.test(String(p.model_source)));
+  const latestPredRow = preds.sort((a, b) => Date.parse(String(b.created_at)) - Date.parse(String(a.created_at)) || Number(b.id) - Number(a.id))[0];
   const evalRows = asArray<AnyRow>(r.evaluations as AnyRow | AnyRow[] | undefined);
-  const evalRow = evalRows[0];
+  const evalRow = evalRows.find(e => Number(e.prediction_id) === Number(latestPredRow?.id));
 
   return {
     id: String(r.id),
@@ -194,7 +200,7 @@ const SB_MATCH_EMBED =
 // ============================================================
 
 function resolveDbPath(): string {
-  if (process.env.KICKODDS_DB_PATH && fs.existsSync(process.env.KICKODDS_DB_PATH)) {
+  if (process.env.KICKODDS_DB_PATH) {
     return process.env.KICKODDS_DB_PATH;
   }
   const candidates = [
@@ -316,20 +322,30 @@ const SQLITE_MATCH_SELECT = `
   JOIN competitions c ON c.code = m.competition_code
   JOIN teams th ON th.id = m.home_id
   JOIN teams ta ON ta.id = m.away_id
-  LEFT JOIN predictions p ON p.match_id = m.id AND p.is_latest = 1
-  LEFT JOIN evaluations e ON e.match_id = m.id
+  LEFT JOIN predictions p ON p.id = (SELECT pp.id FROM predictions pp WHERE pp.match_id=m.id AND julianday(pp.created_at)<julianday(m.kickoff_utc) AND pp.model_source NOT LIKE '%backfill%' AND pp.model_source NOT LIKE '%live%' AND pp.model_source != 'invalidated-fixture' AND julianday(pp.created_at)>=julianday(COALESCE(json_extract(m.ext_ids,'$.prediction_valid_after'),'0001-01-01')) ORDER BY julianday(pp.created_at) DESC,pp.id DESC LIMIT 1)
+  LEFT JOIN evaluations e ON e.match_id = m.id AND e.prediction_id = p.id
 `;
 
 // ============================================================
 // Public Async Data API
 // ============================================================
 
-export async function getAllMatches(compCode?: string): Promise<MatchListItem[]> {
+export async function getAllMatches(
+  compCode?: string,
+  range: { from?: string; to?: string } = {}
+): Promise<MatchListItem[]> {
+  const from = range.from ?? new Date(Date.now() - 7 * 86400000).toISOString();
+  const to = range.to ?? new Date(Date.now() + 8 * 86400000).toISOString();
+  if (!Number.isFinite(Date.parse(from)) || !Number.isFinite(Date.parse(to)) || Date.parse(from) >= Date.parse(to)) {
+    throw new Error("Invalid match date range");
+  }
   if (getSupabaseConfig()) {
     const filter = compCode ? `&competition_code=eq.${encodeURIComponent(compCode)}` : "";
     const rows = await sbSelect<AnyRow>(
       "matches",
-      `select=${encodeURIComponent(SB_MATCH_EMBED)}${filter}&order=kickoff_utc.asc`
+      `select=${encodeURIComponent(SB_MATCH_EMBED)}${filter}&kickoff_utc=gte.${encodeURIComponent(from)}&kickoff_utc=lt.${encodeURIComponent(to)}&order=kickoff_utc.asc,id.asc&predictions.is_latest=eq.true&predictions.order=created_at.desc,id.desc&predictions.limit=1`,
+      300,
+      true
     );
     return rows.map(mapSbMatch);
   }
@@ -337,11 +353,14 @@ export async function getAllMatches(compCode?: string): Promise<MatchListItem[]>
   const db = openDb();
   if (!db) return [];
   try {
-    const sql = compCode
-      ? `${SQLITE_MATCH_SELECT} WHERE m.competition_code = ? ORDER BY m.kickoff_utc ASC`
-      : `${SQLITE_MATCH_SELECT} ORDER BY m.kickoff_utc ASC`;
-    const rows = (compCode ? db.prepare(sql).all(compCode) : db.prepare(sql).all()) as AnyRow[];
-    return rows.map(mapSqliteMatchRow);
+    const sql = `${SQLITE_MATCH_SELECT} WHERE julianday(m.kickoff_utc) >= julianday(?) AND julianday(m.kickoff_utc) < julianday(?)${compCode ? " AND m.competition_code = ?" : ""} ORDER BY m.kickoff_utc ASC, m.id ASC LIMIT 500 OFFSET ?`;
+    const matches: MatchListItem[] = [];
+    for (let offset = 0; ; offset += 500) {
+      const args = compCode ? [from, to, compCode, offset] : [from, to, offset];
+      const rows = db.prepare(sql).all(...args) as AnyRow[];
+      matches.push(...rows.map(mapSqliteMatchRow));
+      if (rows.length < 500) return matches;
+    }
   } finally {
     db.close();
   }
@@ -364,11 +383,11 @@ export async function getMatchDetail(matchId: string): Promise<MatchDetail | nul
       .map(mapSbPrediction)
       .sort((a, b) => b.created_at.localeCompare(a.created_at));
     if (base.prediction && predHistory.length > 0) {
-      base.prediction.factors = predHistory[0].factors;
+      base.prediction.factors = predHistory.find(p => p.id === base.prediction?.id)?.factors;
     }
 
     const koEnc = encodeURIComponent(base.kickoff_utc);
-    const [homeFormRaw, awayFormRaw, h2hRaw, homeAvailRaw, awayAvailRaw, lineupsRaw, newsRaw, standings] =
+    const [homeFormRaw, awayFormRaw, h2hRaw, lineupsRaw, newsRaw, standings] =
       await Promise.all([
         sbSelect<AnyRow>(
           "team_form",
@@ -385,18 +404,8 @@ export async function getMatchDetail(matchId: string): Promise<MatchDetail | nul
           `match_id=eq.${encodeURIComponent(matchId)}&order=past_date.desc&limit=8`,
           120
         ),
-        sbSelect<AnyRow>(
-          "availability",
-          `team_id=eq.${encodeURIComponent(base.home.id)}&order=updated_at.desc`,
-          120
-        ),
-        sbSelect<AnyRow>(
-          "availability",
-          `team_id=eq.${encodeURIComponent(base.away.id)}&order=updated_at.desc`,
-          120
-        ),
         sbSelect<AnyRow>("lineups", `match_id=eq.${encodeURIComponent(matchId)}`, 60),
-        sbSelect<AnyRow>("news", "is_hidden=eq.false&order=published_at.desc&limit=120", 300),
+        sbSelect<AnyRow>("news", `is_hidden=eq.false&published_at=gte.${encodeURIComponent(new Date(Math.min(Date.now(), Date.parse(base.kickoff_utc)) - 7*86400000).toISOString())}&published_at=lte.${encodeURIComponent(new Date(Math.min(Date.now(), Date.parse(base.kickoff_utc))).toISOString())}&or=(team_ids.cs.${encodeURIComponent(JSON.stringify([base.home.id]))},team_ids.cs.${encodeURIComponent(JSON.stringify([base.away.id]))},competition_codes.cs.${encodeURIComponent(JSON.stringify([base.competition_code]))})&order=published_at.desc,id.desc`, 300, true),
         getStandings(base.competition_code),
       ]);
 
@@ -413,17 +422,6 @@ export async function getMatchDetail(matchId: string): Promise<MatchDetail | nul
         xg_for: f.xg_for != null ? Number(f.xg_for) : null,
         xg_against: f.xg_against != null ? Number(f.xg_against) : null,
         result: String(f.result) as FormEntry["result"],
-      }));
-
-    const mapAvail = (arr: AnyRow[]): AvailabilityEntry[] =>
-      arr.map((a) => ({
-        player_name: String(a.player_name),
-        type: String(a.type) as AvailabilityEntry["type"],
-        detail: a.detail != null ? String(a.detail) : null,
-        importance: String(a.importance) as AvailabilityEntry["importance"],
-        source: String(a.source),
-        source_url: a.source_url != null ? String(a.source_url) : null,
-        updated_at: String(a.updated_at),
       }));
 
     const mapLu = (teamId: string): LineupData | null => {
@@ -468,8 +466,8 @@ export async function getMatchDetail(matchId: string): Promise<MatchDetail | nul
         home_score: Number(h.home_score),
         away_score: Number(h.away_score),
       })),
-      home_availability: mapAvail(homeAvailRaw),
-      away_availability: mapAvail(awayAvailRaw),
+      home_availability: [],
+      away_availability: [],
       home_lineup: mapLu(base.home.id),
       away_lineup: mapLu(base.away.id),
       news: [...teamNews, ...compNews].slice(0, 12),
@@ -512,7 +510,7 @@ export async function getMatchDetail(matchId: string): Promise<MatchDetail | nul
     });
 
     if (base.prediction && predictionHistory.length > 0) {
-      base.prediction.factors = predictionHistory[0].factors;
+      base.prediction.factors = predictionHistory.find(p => p.id === base.prediction?.id)?.factors;
     }
 
     const fetchForm = (teamId: string): FormEntry[] =>
@@ -545,19 +543,6 @@ export async function getMatchDetail(matchId: string): Promise<MatchDetail | nul
       away_score: Number(h.away_score),
     }));
 
-    const fetchAvail = (teamId: string): AvailabilityEntry[] =>
-      (
-        db.prepare("SELECT * FROM availability WHERE team_id = ? ORDER BY updated_at DESC").all(teamId) as AnyRow[]
-      ).map((a) => ({
-        player_name: String(a.player_name),
-        type: String(a.type) as AvailabilityEntry["type"],
-        detail: a.detail != null ? String(a.detail) : null,
-        importance: String(a.importance) as AvailabilityEntry["importance"],
-        source: String(a.source),
-        source_url: a.source_url != null ? String(a.source_url) : null,
-        updated_at: String(a.updated_at),
-      }));
-
     const fetchLineup = (teamId: string): LineupData | null => {
       const r = db
         .prepare("SELECT * FROM lineups WHERE match_id = ? AND team_id = ?")
@@ -573,8 +558,12 @@ export async function getMatchDetail(matchId: string): Promise<MatchDetail | nul
     };
 
     const allNews = db
-      .prepare("SELECT * FROM news WHERE is_hidden = 0 ORDER BY published_at DESC LIMIT 120")
-      .all() as AnyRow[];
+      .prepare(`SELECT * FROM news WHERE is_hidden = 0
+        AND julianday(published_at) BETWEEN julianday(?) - 7 AND julianday(?)
+        AND (EXISTS (SELECT 1 FROM json_each(news.team_ids) WHERE value IN (?,?))
+          OR EXISTS (SELECT 1 FROM json_each(news.competition_codes) WHERE value=?))
+        ORDER BY published_at DESC,id DESC`)
+      .all(new Date(Math.min(Date.now(), Date.parse(base.kickoff_utc))).toISOString(), new Date(Math.min(Date.now(), Date.parse(base.kickoff_utc))).toISOString(), base.home.id, base.away.id, base.competition_code) as AnyRow[];
     const teamNews: NewsArticle[] = [];
     const compNews: NewsArticle[] = [];
     for (const n of allNews) {
@@ -600,8 +589,8 @@ export async function getMatchDetail(matchId: string): Promise<MatchDetail | nul
       home_form: fetchForm(base.home.id),
       away_form: fetchForm(base.away.id),
       h2h,
-      home_availability: fetchAvail(base.home.id),
-      away_availability: fetchAvail(base.away.id),
+      home_availability: [],
+      away_availability: [],
       home_lineup: fetchLineup(base.home.id),
       away_lineup: fetchLineup(base.away.id),
       news: [...teamNews, ...compNews].slice(0, 12),
@@ -737,21 +726,52 @@ export async function getEvaluatedMatches(): Promise<MatchListItem[]> {
   if (getSupabaseConfig()) {
     const rows = await sbSelect<AnyRow>(
       "matches",
-      `select=${encodeURIComponent(SB_MATCH_EMBED)}&status=eq.FINISHED&order=kickoff_utc.desc&limit=60`
+      `select=${encodeURIComponent(SB_MATCH_EMBED.replace("evaluations(*)", "evaluations!inner(*)"))}&status=eq.FINISHED&order=kickoff_utc.desc,id.desc`,
+      300, true
     );
-    return rows.map(mapSbMatch).filter((m) => m.evaluation !== null);
+    return rows.map(mapSbMatch).filter((m) => m.evaluation !== null).slice(0, 60);
   }
 
   const db = openDb();
   if (!db) return [];
   try {
     const rows = db
-      .prepare(`${SQLITE_MATCH_SELECT} WHERE e.match_id IS NOT NULL ORDER BY m.kickoff_utc DESC LIMIT 60`)
+      .prepare(`${SQLITE_MATCH_SELECT} WHERE e.match_id IS NOT NULL AND m.status='FINISHED' ORDER BY m.kickoff_utc DESC,m.id DESC LIMIT 60`)
       .all() as AnyRow[];
     return rows.map(mapSqliteMatchRow);
   } finally {
     db.close();
   }
+}
+
+
+export async function getReadiness() {
+  const required = ["ingest_fixtures", "ingest_squads_news", "predict", "evaluate"];
+  const cfg = getSupabaseConfig();
+  let counts: number[];
+  let jobs: AnyRow[];
+  if (cfg) {
+    const headers: Record<string, string> = { apikey: cfg.anonKey, Prefer: "count=exact" };
+    if (cfg.anonKey.startsWith("eyJ")) headers.Authorization = `Bearer ${cfg.anonKey}`;
+    counts = await Promise.all(["matches", "predictions", "backtest_results"].map(async table => {
+      const res = await fetch(`${cfg.restBase}/${table}?select=id`, { method: "HEAD", headers, next: { revalidate: 0 } });
+      if (!res.ok) throw new Error("Storage count unavailable");
+      const total = Number(res.headers.get("content-range")?.split("/")[1]);
+      if (!Number.isFinite(total)) throw new Error("Storage count unavailable");
+      return total;
+    }));
+    jobs = await Promise.all(required.map(async name => (await sbSelect<AnyRow>("pipeline_runs", `select=ran_at,status&job_name=eq.${name}&order=ran_at.desc,id.desc&limit=1`, 0))[0] ?? {}));
+  } else {
+    const db = openDb();
+    if (!db) throw new Error("Storage unavailable");
+    try {
+      counts = ["matches", "predictions", "backtest_results"].map(table => Number((db.prepare(`SELECT count(*) AS n FROM ${table}`).get() as AnyRow).n));
+      jobs = required.map(name => db.prepare("SELECT ran_at,status FROM pipeline_runs WHERE job_name=? ORDER BY julianday(ran_at) DESC,id DESC LIMIT 1").get(name) as AnyRow ?? {});
+    } finally { db.close(); }
+  }
+  const fresh = jobs.every(job => job.status === "OK" && Date.now() - Date.parse(String(job.ran_at)) >= -60000 && Date.now() - Date.parse(String(job.ran_at)) < 12 * 3600000);
+  const ready = counts[0] > 0 && counts[1] > 0 && fresh;
+  return { status: ready ? "ok" : "degraded", data_source: getDataSource(), matches_count: counts[0], predictions_count: counts[1], backtest_rows: counts[2], latest_sync_utc: jobs.map(j => String(j.ran_at ?? "")).sort()[0] || null };
 }
 
 export async function getLatestPipelineSync(): Promise<string | null> {

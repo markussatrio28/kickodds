@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import json
+import hashlib
 import math
 import sys
 from datetime import datetime, timedelta, timezone
@@ -19,16 +20,13 @@ from db import get_conn, init_db, log_pipeline_run
 from model.dixon_coles import (
     DEFAULT_CALIBRATION_TEMP,
     DEFAULT_RHO,
-    confidence_label,
-    extract_top_scores,
     fit_dixon_coles_league,
-    matrix_to_1x2,
-    round_1x2_to_100,
-    score_matrix,
-    simulate_knockout_progression,
 )
-from model.elo import UEFA_COMPS, EloEngine, elo_to_lambda_shift, expected_score
-from model.research import analyze_qualitative, build_consistent_conclusion_id
+from model.elo import UEFA_COMPS, EloEngine, expected_score
+from model.research import analyze_qualitative
+from model.numeric import MODEL_SOURCE, predict_snapshot
+from model.replay_archive import archive_prediction, provenance
+from dataclasses import asdict
 from sources.espn import EspnClient
 from sources.openfootball import load_historical_matches, normalize_team_name
 
@@ -211,9 +209,10 @@ def _detect_lineup_rotation(conn, match_id: str, team_id: str) -> tuple[float, i
         SELECT l.players FROM lineups l
         JOIN matches m ON m.id = l.match_id
         WHERE l.team_id = ? AND l.match_id != ? AND m.status = 'FINISHED'
-        ORDER BY m.kickoff_utc DESC LIMIT 2
+          AND julianday(m.kickoff_utc) < julianday((SELECT kickoff_utc FROM matches WHERE id=?))
+        ORDER BY julianday(m.kickoff_utc) DESC LIMIT 1
         """,
-        (team_id, match_id),
+        (team_id, match_id, match_id),
     ).fetchall()
     if not prev_rows:
         return 1.0, 0
@@ -317,17 +316,16 @@ def run(include_recent_finished: bool = True, force: bool = False) -> dict[str, 
         ).fetchall()
 
         created = 0
-        now_iso = utc_now().isoformat()
 
         for m in target_matches:
+            now_iso = utc_now().isoformat()
             mid = m["id"]
             comp_code = m["competition_code"]
             comp_name = COMP_BY_CODE[comp_code]["name"]
 
-            if m["status"] == "FINISHED" and not force:
-                existing = conn.execute("SELECT 1 FROM predictions WHERE match_id = ?", (mid,)).fetchone()
-                if existing:
-                    continue
+            # No live/backfill publication: prospective snapshots must stay intact, even with --force.
+            if m["status"] in ("LIVE", "FINISHED") or _parse_dt(now_iso) >= _parse_dt(m["kickoff_utc"]):
+                continue
 
             lu_rows = conn.execute("SELECT team_id, is_official, formation FROM lineups WHERE match_id = ?", (mid,)).fetchall()
             has_official_lu = any(r["is_official"] == 1 for r in lu_rows)
@@ -343,7 +341,7 @@ def run(include_recent_finished: bool = True, force: bool = False) -> dict[str, 
                     if age_min < 120:
                         continue
 
-            # Strictly pre-kickoff model state for finished matches (zero leakage!)
+            # Fit using completed results before cutoff day; optional feature parity is documented separately.
             ko_date_str = m["kickoff_utc"][:10]
             state_key = ko_date_str if m["status"] == "FINISHED" else today_str
             if state_key not in state_cache:
@@ -353,13 +351,16 @@ def run(include_recent_finished: bool = True, force: bool = False) -> dict[str, 
             hk = normalize_team_name(m["home_name"])
             ak = normalize_team_name(m["away_name"])
 
+            as_of = min(_parse_dt(now_iso), _parse_dt(m["kickoff_utc"]))
             st_h = standing_by_comp_team.get((comp_code, m["home_id"]))
             st_a = standing_by_comp_team.get((comp_code, m["away_id"]))
+            st_h = st_h if st_h and _parse_dt(st_h["updated_at"]) <= as_of else None
+            st_a = st_a if st_a and _parse_dt(st_a["updated_at"]) <= as_of else None
 
             def _resolve_elo(t_id: str, t_key: str, st_row: dict[str, Any] | None) -> float:
                 if elo_cur.has(t_key):
                     return elo_cur.ratings[t_key]
-                st_any = st_row or standing_by_team.get(t_id)
+                st_any = st_row
                 if st_any and st_any["played"] >= 2:
                     return elo_cur.estimate_unknown_elo(
                         st_any["competition_code"],
@@ -391,19 +392,21 @@ def run(include_recent_finished: bool = True, force: bool = False) -> dict[str, 
             af = _form_stats(away_form_rows, False, ea, elo_cur.ratings)
 
             h2h_rows = conn.execute(
-                "SELECT * FROM head_to_head WHERE match_id=? AND past_date < ? ORDER BY past_date DESC LIMIT 6",
+                # Legacy rows have no timestamp provenance; reject entire target date conservatively.
+                "SELECT * FROM head_to_head WHERE match_id=? AND date(past_date) < date(?) ORDER BY julianday(past_date) DESC LIMIT 6",
                 (mid, m["kickoff_utc"]),
             ).fetchall()
 
-            avail_h = [dict(r) for r in conn.execute("SELECT * FROM availability WHERE team_id=?", (m["home_id"],)).fetchall()]
-            avail_a = [dict(r) for r in conn.execute("SELECT * FROM availability WHERE team_id=?", (m["away_id"],)).fetchall()]
+            # ponytail: no roster/status provenance in schema; enable only after verified snapshots exist.
+            avail_h: list[dict[str, Any]] = []
+            avail_a: list[dict[str, Any]] = []
 
-            cutoff_news = (utc_now() - timedelta(days=7)).isoformat()
+            cutoff_news = (as_of - timedelta(days=7)).isoformat()
             all_recent_news = [
                 dict(r)
                 for r in conn.execute(
-                    "SELECT * FROM news WHERE is_hidden=0 AND published_at >= ? ORDER BY published_at DESC LIMIT 180",
-                    (cutoff_news,),
+                    "SELECT * FROM news WHERE is_hidden=0 AND julianday(published_at) >= julianday(?) AND julianday(published_at) < julianday(?) ORDER BY julianday(published_at) DESC LIMIT 180",
+                    (cutoff_news, as_of.isoformat()),
                 ).fetchall()
             ]
             home_news = [n for n in all_recent_news if m["home_id"] in json.loads(n["team_ids"] or "[]")]
@@ -453,26 +456,20 @@ def run(include_recent_finished: bool = True, force: bool = False) -> dict[str, 
             att_h, def_h = hp if hp is not None else _estimate_missing_dc_params(comp_code, st_h, hf)
             att_a, def_a = ap if ap is not None else _estimate_missing_dc_params(comp_code, st_a, af)
 
-            elo_hm, elo_am = elo_to_lambda_shift(eh + (15.0 if comp_code in UEFA_COMPS else 0.0), ea)
-            lam_dc = math.exp(mu0 + h_adv + att_h - def_a)
-            mu_dc = math.exp(mu0 + att_a - def_h)
-
-            lam_h = 0.64 * lam_dc + 0.36 * (1.42 * elo_hm)
-            lam_a = 0.64 * mu_dc + 0.36 * (1.12 * elo_am)
-
-            # Opponent-adjusted 5-match form (PAE + Elo-adjusted goals/xG)
-            if hf["count"] >= 3 and hf["weighted_gf"] is not None:
-                lam_h *= 1.0 + 0.035 * max(-1.2, min(1.2, hf["pae"])) + 0.055 * max(-0.9, min(1.3, (hf["weighted_gf"] - 1.38) / 1.4))
-                lam_a *= 1.0 + 0.035 * max(-0.8, min(1.1, (hf["weighted_ga"] - 1.25) / 1.4))
-            if af["count"] >= 3 and af["weighted_gf"] is not None:
-                lam_a *= 1.0 + 0.035 * max(-1.2, min(1.2, af["pae"])) + 0.055 * max(-0.9, min(1.3, (af["weighted_gf"] - 1.18) / 1.4))
-                lam_h *= 1.0 + 0.035 * max(-0.8, min(1.1, (af["weighted_ga"] - 1.30) / 1.4))
+            numeric_inputs = {
+                'base': dict(eh=eh + (15.0 if comp_code in UEFA_COMPS else 0.0), ea=ea,
+                             hp=[att_h, def_h], ap=[att_a, def_a], intercept=mu0,
+                             home_adv=h_adv, home_form=hf, away_form=af),
+                'multipliers': [[], []], 'rho': rho, 'temperature': DEFAULT_CALIBRATION_TEMP,
+                'aggregate': [m['agg_home'], m['agg_away']] if m['leg'] == 2 and m['agg_home'] is not None and m['agg_away'] is not None else None,
+            }
+            mult_h, mult_a = numeric_inputs['multipliers']
 
             # Mild current-season standings PPG signal (for non-finished matches only to avoid leakage!)
             if m["status"] != "FINISHED" and st_h and st_a and st_h["played"] >= 3 and st_a["played"] >= 3:
                 ppg_diff = max(-1.3, min(1.3, (st_h["points"] / st_h["played"]) - (st_a["points"] / st_a["played"])))
-                lam_h *= 1.0 + 0.03 * ppg_diff
-                lam_a *= 1.0 - 0.03 * ppg_diff
+                mult_h.append(1.0 + 0.03 * ppg_diff)
+                mult_a.append(1.0 - 0.03 * ppg_diff)
 
             # Small H2H prior
             h2h_home_w = h2h_away_w = h2h_draws = 0
@@ -487,25 +484,25 @@ def run(include_recent_finished: bool = True, force: bool = False) -> dict[str, 
                     h2h_away_w += 1
             if len(h2h_rows) >= 3:
                 h2h_edge = (h2h_home_w - h2h_away_w) / len(h2h_rows)
-                lam_h *= 1.0 + 0.035 * h2h_edge
-                lam_a *= 1.0 - 0.035 * h2h_edge
+                mult_h.append(1.0 + 0.035 * h2h_edge)
+                mult_a.append(1.0 - 0.035 * h2h_edge)
 
             # Squad availability, official lineup rotation, & rest fatigue
-            lam_h *= _availability_penalty(avail_h)
-            lam_a *= _availability_penalty(avail_a)
+            mult_h.append(_availability_penalty(avail_h))
+            mult_a.append(_availability_penalty(avail_a))
 
             rot_mult_h, rot_cnt_h = _detect_lineup_rotation(conn, mid, m["home_id"])
             rot_mult_a, rot_cnt_a = _detect_lineup_rotation(conn, mid, m["away_id"])
-            lam_h *= rot_mult_h
-            lam_a *= rot_mult_a
+            mult_h.append(rot_mult_h)
+            mult_a.append(rot_mult_a)
 
             ko_dt = _parse_dt(m["kickoff_utc"])
             rest_h = (ko_dt - _parse_dt(hf["last_date"])).days if hf["last_date"] else None
             rest_a = (ko_dt - _parse_dt(af["last_date"])).days if af["last_date"] else None
             if rest_h is not None and 0 < rest_h < 3:
-                lam_h *= 0.96
+                mult_h.append(0.96)
             if rest_a is not None and 0 < rest_a < 3:
-                lam_a *= 0.96
+                mult_a.append(0.96)
 
             # --- LAYER 2: Qualitative Research (use Gemini LLM only on upcoming/live matches to save quota!) ---
             qual = analyze_qualitative(
@@ -516,25 +513,20 @@ def run(include_recent_finished: bool = True, force: bool = False) -> dict[str, 
                 {a["player_name"] for a in avail_a},
                 allow_llm=(m["status"] != "FINISHED"),
             )
-            lam_h *= qual.home_lambda_mult
-            lam_a *= qual.away_lambda_mult
+            mult_h.append(qual.home_lambda_mult)
+            mult_a.append(qual.away_lambda_mult)
 
-            if lam_h > 2.8:
-                lam_h = 2.8 + 0.45 * (lam_h - 2.8)
-            if lam_a > 2.8:
-                lam_a = 2.8 + 0.45 * (lam_a - 2.8)
-
-            # --- LAYER 3: Calibrated Score Matrix (Top 6) & 1X2 ---
-            eff_rho = rho - 0.02 * math.exp(-(((lam_h - lam_a) / 0.35) ** 2))
-            mat = score_matrix(lam_h, lam_a, rho=eff_rho)
-            ph_f, pd_f, pa_f = matrix_to_1x2(mat, temperature=DEFAULT_CALIBRATION_TEMP)
-            p_home, p_draw, p_away = round_1x2_to_100(ph_f, pd_f, pa_f)
-            top_scores = extract_top_scores(mat, p_home, p_draw, p_away, top_k=6)
-            conf = confidence_label(p_home, p_draw, p_away)
-
-            ko_h = ko_a = None
-            if m["leg"] == 2 and m["agg_home"] is not None and m["agg_away"] is not None:
-                ko_h, ko_a = simulate_knockout_progression(mat, m["agg_home"], m["agg_away"], lam_h, lam_a)
+            conclusion_context = dict(
+                home_name=m['home_name'], away_name=m['away_name'], comp_name=comp_name,
+                home_form_pts=hf['pts'], away_form_pts=af['pts'],
+                home_rank=st_h['rank'] if st_h else None, away_rank=st_a['rank'] if st_a else None,
+                key_qual_note=_clean_qual_note(qual.factors[0].summary) if qual.factors else None,
+            )
+            output = predict_snapshot(numeric_inputs, conclusion_context)
+            lam_h, lam_a = output['lambda_home'], output['lambda_away']
+            p_home, p_draw, p_away = output['percentages']
+            top_scores, conf = output['top_scores'], output['confidence']
+            ko_h, ko_a = output['knockout']
 
             # --- Assemble 3-6 Transparent Cited Factors ---
             factors: list[dict[str, Any]] = []
@@ -682,10 +674,7 @@ def run(include_recent_finished: bool = True, force: bool = False) -> dict[str, 
                         }
                     )
 
-            qual_note = None
             for qf in qual.factors:
-                if qual_note is None:
-                    qual_note = _clean_qual_note(qf.summary)
                 factors.append(
                     {
                         "team": qf.team,
@@ -734,21 +723,11 @@ def run(include_recent_finished: bool = True, force: bool = False) -> dict[str, 
                     )
             factors = factors[:6]
 
-            conclusion = build_consistent_conclusion_id(
-                home_name=m["home_name"],
-                away_name=m["away_name"],
-                comp_name=comp_name,
-                p_home=p_home,
-                p_draw=p_draw,
-                p_away=p_away,
-                primary_score=top_scores[0]["score"],
-                confidence=conf,
-                home_form_pts=hf["pts"],
-                away_form_pts=af["pts"],
-                home_rank=st_h["rank"] if (m["status"] != "FINISHED" and st_h) else None,
-                away_rank=st_a["rank"] if (m["status"] != "FINISHED" and st_a) else None,
-                key_qual_note=qual_note,
-            )
+            conclusion = output['conclusion']
+
+            completed_at = utc_now()
+            if completed_at >= ko_dt:
+                continue
 
             conn.execute("UPDATE predictions SET is_latest = 0 WHERE match_id = ?", (mid,))
             cur = conn.execute(
@@ -761,11 +740,27 @@ def run(include_recent_finished: bool = True, force: bool = False) -> dict[str, 
                 (
                     mid, version, p_home, p_draw, p_away, round(lam_h, 3), round(lam_a, 3),
                     json.dumps(top_scores), ko_h, ko_a, conf, conclusion,
-                    "dixon-coles+gemini" if qual.used_llm else "dixon-coles+nlp",
-                    now_iso,
+                    MODEL_SOURCE + ("+gemini" if qual.used_llm else "+nlp"),
+                    completed_at.isoformat(),
                 ),
             )
             pred_id = cur.lastrowid
+            archive_prediction(conn, pred_id, {
+                'schema_version': 1, 'numeric': numeric_inputs, 'conclusion': conclusion_context,
+                'expected': output, 'qualitative': qual.model_dump(),
+                'fitted_state': {'elo': vars(elo_cur), 'dc_by_comp': {c: asdict(dc) for c, dc in dc_by_comp.items()}},
+                'features': {'match': dict(m), 'home_form_rows': home_form_rows, 'away_form_rows': away_form_rows,
+                             'home_standing': st_h, 'away_standing': st_a, 'home_news': home_news, 'away_news': away_news,
+                             'h2h_rows': [dict(r) for r in h2h_rows], 'availability': [avail_h, avail_a],
+                             'rotation': [rot_mult_h, rot_cnt_h, rot_mult_a, rot_cnt_a], 'rest_days': [rest_h, rest_a],
+                             'lineups': [dict(r) for r in conn.execute('SELECT * FROM lineups WHERE match_id=?', (mid,))]},
+                'provenance': {**provenance(), 'created_at': completed_at.isoformat(),
+                               'as_of': as_of.isoformat(), 'state_cutoff': state_key,
+                               'dc_sources': [hp_src, ap_src], 'model_source': MODEL_SOURCE,
+                               'history_count': sum(h['date'] < state_key for h in all_hist),
+                               'history_sha256': hashlib.sha256(json.dumps([h for h in all_hist if h['date'] < state_key], sort_keys=True).encode()).hexdigest(),
+                               'fit_config': {'window': 850, 'minimum': 40, 'xi': .0022, 'l2_reg': .10}},
+            })
             for fac in factors:
                 conn.execute(
                     """

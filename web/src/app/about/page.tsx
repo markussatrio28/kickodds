@@ -25,13 +25,13 @@ export default function AboutPage() {
             <p className="text-slate-300">
               Menghitung ekspektasi gol (λ) masing-masing tim berdasarkan kekuatan serang/bertahan
               kandang &amp; tandang terpisah, rating Club Elo dinamis, produktivitas gol &amp; xG
-              berbasis tembakan (5 laga terakhir), klasemen, H2H, jeda istirahat, dan cedera/skorsing.
+              berbasis tembakan (5 laga terakhir), klasemen, H2H, jeda istirahat, dan rotasi lineup resmi. Fitur cedera/skorsing belum diaktifkan tanpa provenance roster/status.
             </p>
           </div>
 
           <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-4 space-y-1.5">
             <span className="font-mono text-[11px] font-bold text-orange-400">LAPIS 2 · RISET BERITA</span>
-            <h3 className="text-sm font-bold text-white">Faktor Kualitatif Terverifikasi</h3>
+            <h3 className="text-sm font-bold text-white">Konteks Kualitatif Bersumber</h3>
             <p className="text-slate-300">
               Memindai berita 7 hari terakhir khusus dari media olahraga terpercaya (BBC Sport, The
               Guardian, Sky Sports, ESPN, dll.) untuk menangkap isu pelatih, cedera baru, moral tim,
@@ -43,9 +43,8 @@ export default function AboutPage() {
             <span className="font-mono text-[11px] font-bold text-emerald-400">LAPIS 3 · KALIBRASI</span>
             <h3 className="text-sm font-bold text-white">Matriks Skor & Evaluasi Jujur</h3>
             <p className="text-slate-300">
-              Membentuk matriks skor 0–0 hingga 6–6 dengan koreksi skor rendah Dixon-Coles untuk
-              menghasilkan 1X2 (total 100%) dan 3 prediksi skor paling mungkin. Setiap laga selesai
-              dievaluasi otomatis di halaman Rekam Jejak.
+              Membentuk matriks skor adaptif hingga massa ekor Poisson di bawah toleransi, dengan koreksi skor rendah Dixon-Coles untuk
+              menghasilkan 1X2 (total 100%) dan 3 prediksi skor paling mungkin. Hanya snapshot yang direkam sebelum kickoff boleh dievaluasi. Backtest komponen numerik belum memvalidasi seluruh fitur produksi.
             </p>
           </div>
         </div>

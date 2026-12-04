@@ -17,7 +17,7 @@ export default async function HomePage() {
   const highTierBt = backtests.find((b) => b.competition_code === "CONF" && b.season === "Tinggi");
 
   const upcomingMatches = matches.filter(
-    (m) => getWibDateKey(m.kickoff_utc) >= todayWibKey && m.status !== "FINISHED"
+    (m) => m.status === "LIVE" || ((m.status === "SCHEDULED" || m.status === "LINEUP_READY") && getWibDateKey(m.kickoff_utc) >= todayWibKey)
   );
   const highConfUpcoming = upcomingMatches.filter((m) => m.prediction?.confidence === "Tinggi").length;
 
@@ -31,7 +31,7 @@ export default async function HomePage() {
               Jadwal & Probabilitas Pertandingan Eropa <span className="text-sky-400">· WIB</span>
             </h1>
             <p className="text-xs text-slate-400 max-w-2xl leading-relaxed">
-              Model statistik Dixon-Coles (Kandang/Tandang) + Rating Elo 10 Liga Eropa + Produktivitas Gol &amp; xG + Riset Berita Terverifikasi.
+              Model statistik Dixon-Coles (Kandang/Tandang) + Rating Elo 10 Liga Eropa + Produktivitas Gol &amp; xG + Konteks Berita Sumber Whitelist (bukan status cedera terverifikasi).
             </p>
           </div>
 
@@ -51,7 +51,7 @@ export default async function HomePage() {
               <p className="font-mono text-base sm:text-lg font-extrabold text-emerald-300 tabular-nums">
                 {highConfUpcoming}{" "}
                 <span className="text-[11px] font-normal text-slate-300">
-                  {highTierBt ? `(${highTierBt.accuracy_1x2.toFixed(0)}% akurasi)` : "laga"}
+                  {highTierBt ? `(${highTierBt.accuracy_1x2.toFixed(0)}% baseline domestik)` : "laga"}
                 </span>
               </p>
             </div>
@@ -62,7 +62,7 @@ export default async function HomePage() {
                 className="rounded-lg border border-slate-800 bg-slate-900/80 px-3 py-2 hover:border-sky-500/40 transition-colors"
               >
                 <p className="text-[10px] uppercase tracking-wider text-slate-400 flex items-center gap-1">
-                  <BarChart3 className="h-3 w-3 text-sky-400" /> Rekam Jejak
+                  <BarChart3 className="h-3 w-3 text-sky-400" /> Baseline Historis
                 </p>
                 <p className="font-mono text-base sm:text-lg font-extrabold text-sky-300 tabular-nums">
                   {overallBt.accuracy_1x2.toFixed(1)}%{" "}

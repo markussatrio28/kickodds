@@ -2,6 +2,7 @@ import type { Metadata, Viewport } from "next";
 import { JetBrains_Mono, Plus_Jakarta_Sans } from "next/font/google";
 import { Footer } from "@/components/Footer";
 import { Navbar } from "@/components/Navbar";
+import { LiveRefresh } from "@/components/LiveRefresh";
 import { PwaRegister } from "@/components/PwaRegister";
 import "./globals.css";
 
@@ -41,6 +42,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
     <html lang="id" className={`${jakarta.variable} ${mono.variable} dark`}>
       <body className="min-h-screen flex flex-col antialiased selection:bg-sky-500/30 selection:text-sky-200">
         <PwaRegister />
+        <LiveRefresh />
         <Navbar />
         <main className="mx-auto w-full max-w-6xl flex-1 px-4 py-6">{children}</main>
         <Footer />

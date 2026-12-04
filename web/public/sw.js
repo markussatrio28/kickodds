@@ -1,4 +1,4 @@
-const CACHE_NAME = "kickodds-v1";
+const CACHE_NAME = "kickodds-v2";
 const SHELL_URLS = ["/", "/track-record", "/about", "/manifest.json", "/icon.svg"];
 
 self.addEventListener("install", (event) => {
@@ -11,27 +11,27 @@ self.addEventListener("install", (event) => {
 self.addEventListener("activate", (event) => {
   event.waitUntil(
     caches.keys().then((keys) =>
-      Promise.all(keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k)))
+      Promise.all(keys.filter((key) => key.startsWith("kickodds-") && key !== CACHE_NAME).map((key) => caches.delete(key)))
     )
   );
   self.clients.claim();
 });
 
 self.addEventListener("fetch", (event) => {
-  if (event.request.method !== "GET") return;
-  const url = new URL(event.request.url);
-  if (url.origin !== self.location.origin) return;
+  const request = event.request;
+  const url = new URL(request.url);
+  if (request.method !== "GET" || url.origin !== self.location.origin) return;
+  // Only five shell URLs are cached at install; dynamic data stays network-only.
+  if (request.headers.has("RSC") || url.searchParams.has("_rsc")) return;
+  if (request.mode !== "navigate" && (!["/manifest.json", "/icon.svg"].includes(url.pathname) || url.search)) return;
 
-  // Network-first with cache fallback so schedule works offline when previously viewed
   event.respondWith(
-    fetch(event.request)
-      .then((res) => {
-        if (res.ok && res.status === 200) {
-          const clone = res.clone();
-          caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone)).catch(() => {});
-        }
-        return res;
-      })
-      .catch(() => caches.match(event.request).then((cached) => cached || caches.match("/")))
+    fetch(request).catch(async () => {
+      const cache = await caches.open(CACHE_NAME);
+      const cached = await cache.match(request.mode === "navigate" ? url.pathname : request);
+      if (cached) return cached;
+      if (request.mode === "navigate") return cache.match("/");
+      throw new TypeError("Offline resource unavailable");
+    })
   );
 });

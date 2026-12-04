@@ -31,11 +31,20 @@ def dixon_coles_tau(x: int, y: int, lam: float, mu: float, rho: float) -> float:
 
 
 def score_matrix(lam_home: float, lam_away: float, rho: float = DEFAULT_RHO, max_goals: int = MAX_GOALS) -> np.ndarray:
-    """Compute normalized (max_goals+1)x(max_goals+1) joint probability matrix."""
+    """Joint probabilities; max_goals is minimum support, omitted joint tail < 1e-8."""
     lam = float(np.clip(lam_home, 0.15, 4.8))
     mu = float(np.clip(lam_away, 0.15, 4.8))
 
-    g = np.arange(max_goals + 1)
+    n = max(1, max_goals)
+    for rate in (lam, mu):
+        term = total = math.exp(-rate)
+        k = 0
+        while k < n or 1.0 - total > 5e-9:
+            k += 1
+            term *= rate / k
+            total += term
+        n = max(n, k)
+    g = np.arange(n + 1)
     fact = np.array([math.factorial(int(k)) for k in g], dtype=float)
     p_h = np.exp(-lam) * (lam ** g) / fact
     p_a = np.exp(-mu) * (mu ** g) / fact
