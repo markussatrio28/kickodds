@@ -145,7 +145,6 @@ RSS_FEEDS = [
     ("BBC Sport", "bbc.co.uk", "https://feeds.bbci.co.uk/sport/football/rss.xml"),
     ("The Guardian", "theguardian.com", "https://www.theguardian.com/football/rss"),
     ("Sky Sports", "skysports.com", "https://www.skysports.com/rss/12040"),
-    ("ESPN FC", "espn.com", "https://www.espn.com/espn/rss/soccer/news"),
 ]
 
 # Historical seasons for Dixon-Coles fitting & 3-season backtest

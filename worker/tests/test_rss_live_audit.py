@@ -13,6 +13,10 @@ with patch.object(Path, "exists", lambda p: False if p.name == ".env" else _orig
 
 
 class RssLiveAuditTests(unittest.TestCase):
+    def test_mandatory_feeds_have_hosted_runner_coverage(self):
+        self.assertEqual({domain for _, domain, _ in rss.RSS_FEEDS},
+                         {'bbc.co.uk', 'theguardian.com', 'skysports.com'})
+
     def test_feed_request_identifies_rss_client_not_browser(self):
         client_type = httpx.Client
         feed_url = "https://www.theguardian.com/football/rss"
