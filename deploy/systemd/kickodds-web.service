@@ -1,0 +1,19 @@
+[Unit]
+Description=KickOdds Next.js Web Application
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=kickodds
+Group=kickodds
+WorkingDirectory=/opt/kickodds/web
+EnvironmentFile=/etc/kickodds/web.env
+ExecStart=/usr/bin/npm run start
+Restart=always
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

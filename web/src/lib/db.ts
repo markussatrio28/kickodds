@@ -217,7 +217,7 @@ function resolveDbPath(): string {
 function openDb(): DatabaseSync | null {
   const dbPath = resolveDbPath();
   if (!fs.existsSync(dbPath)) return null;
-  return new DatabaseSync(dbPath, { readOnly: true });
+  return new DatabaseSync(dbPath, { readOnly: true, timeout: 5000 });
 }
 
 function mapSqliteMatchRow(r: AnyRow): MatchListItem {

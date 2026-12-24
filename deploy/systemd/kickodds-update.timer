@@ -1,0 +1,11 @@
+[Unit]
+Description=Run KickOdds Full Update every 3 hours
+
+[Timer]
+OnCalendar=*-*-* 00/3:05:00
+Persistent=true
+RandomizedDelaySec=60
+Unit=kickodds-update.service
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,14 @@
+[Unit]
+Description=KickOdds Monthly 3-Season Walk-Forward Backtest
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=kickodds
+Group=kickodds
+WorkingDirectory=/opt/kickodds/worker
+ExecStart=/opt/kickodds/deploy/scripts/run_worker.sh backtest
+TimeoutStartSec=3600
+NoNewPrivileges=true
+PrivateTmp=true

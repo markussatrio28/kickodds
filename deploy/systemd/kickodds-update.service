@@ -1,0 +1,14 @@
+[Unit]
+Description=KickOdds Full Update Worker (Fixtures, News, Predictions, Evaluations)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=kickodds
+Group=kickodds
+WorkingDirectory=/opt/kickodds/worker
+ExecStart=/opt/kickodds/deploy/scripts/run_worker.sh full
+TimeoutStartSec=2400
+NoNewPrivileges=true
+PrivateTmp=true

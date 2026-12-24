@@ -1,0 +1,10 @@
+[Unit]
+Description=Run KickOdds Monthly Backtest on the 1st of each month
+
+[Timer]
+OnCalendar=*-*-01 03:30:00
+Persistent=true
+Unit=kickodds-backtest.service
+
+[Install]
+WantedBy=timers.target

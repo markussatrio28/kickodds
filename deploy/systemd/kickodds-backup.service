@@ -1,0 +1,12 @@
+[Unit]
+Description=KickOdds Daily Online SQLite Backup
+
+[Service]
+Type=oneshot
+User=kickodds
+Group=kickodds
+WorkingDirectory=/opt/kickodds
+ExecStart=/opt/kickodds/deploy/scripts/backup_sqlite.sh
+TimeoutStartSec=600
+NoNewPrivileges=true
+PrivateTmp=true

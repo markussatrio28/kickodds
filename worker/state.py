@@ -41,13 +41,26 @@ def restore(target: Path = DB_PATH, *, bootstrap: bool = False) -> dict[str, int
                 conn.execute(f'DELETE FROM {table}')
             for table in TABLES:
                 columns = {r[1] for r in conn.execute(f'PRAGMA table_info({table})')}
+                page_size = 25 if table == 'prediction_inputs' else 500
                 offset = 0
+                fetched = 0
+                use_cursor = False
+                last_prediction_id = 0
                 order = 'prediction_id.asc' if table == 'prediction_inputs' else ('match_id.asc' if table == 'evaluations' else 'id.asc')
+                headers = {**_supabase_headers(key, prefer=''), 'Accept-Encoding': 'gzip'}
                 while True:
+                    params: dict[str, object] = {
+                        'select': '*',
+                        'order': order,
+                        'limit': page_size,
+                        'offset': 0 if use_cursor else offset,
+                    }
+                    if use_cursor:
+                        params['prediction_id'] = f'gt.{last_prediction_id}'
                     response = client.get(
                         f'{_supabase_rest_base(url)}/{table}',
-                        headers=_supabase_headers(key, prefer=''),
-                        params={'select': '*', 'order': order, 'limit': 500, 'offset': offset},
+                        headers=headers,
+                        params=params,
                     )
                     if response.status_code != 200:
                         raise RuntimeError(f'State restore failed for {table}: HTTP {response.status_code}')
@@ -66,8 +79,14 @@ def restore(target: Path = DB_PATH, *, bootstrap: bool = False) -> dict[str, int
                         names = list(row)
                         values = [json.dumps(row[n]) if isinstance(row[n], (dict, list)) else row[n] for n in names]
                         conn.execute(f'INSERT INTO {table} ({",".join(names)}) VALUES ({",".join("?" for _ in names)})', values)
-                    offset += len(rows)
-                counts[table] = offset
+                    fetched += len(rows)
+                    if table == 'prediction_inputs':
+                        last_prediction_id = int(rows[-1]['prediction_id'])
+                        if len(rows) == page_size:
+                            use_cursor = True
+                    if not use_cursor:
+                        offset += len(rows)
+                counts[table] = fetched
             if not counts['competitions'] and not bootstrap:
                 raise RuntimeError('Remote state empty; explicit --bootstrap required for first run')
             if conn.execute('PRAGMA foreign_key_check').fetchone() is not None:

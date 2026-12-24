@@ -1,0 +1,14 @@
+[Unit]
+Description=KickOdds Imminent Lineups & Live Score Refresh Worker
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=kickodds
+Group=kickodds
+WorkingDirectory=/opt/kickodds/worker
+ExecStart=/opt/kickodds/deploy/scripts/run_worker.sh lineups
+TimeoutStartSec=900
+NoNewPrivileges=true
+PrivateTmp=true

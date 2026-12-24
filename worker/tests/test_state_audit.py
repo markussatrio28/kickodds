@@ -105,6 +105,64 @@ class StateRecoveryTests(unittest.TestCase):
             state.restore(target, bootstrap=True)
             self.assertTrue(target.exists())
 
+    def test_prediction_inputs_switches_to_keyset_cursor_after_full_page(self):
+        import hashlib
+        import state
+        from httpx import Request, Response
+
+        stamp = '2026-12-01T12:00:00Z'
+        artifact = '{"schema_version":1,"numeric":{}}'
+        digest = hashlib.sha256(artifact.encode('utf-8')).hexdigest()
+        predictions = [
+            dict(
+                id=pid, match_id='m', version='H2', p_home=50, p_draw=25, p_away=25,
+                lambda_home=1.5, lambda_away=1.0, confidence='Sedang', conclusion='test',
+                created_at=f'2026-12-01T12:{pid // 60:02d}:{pid % 60:02d}Z',
+                model_source='dixon-coles+nlp', is_latest=(pid == 60), top_scores=[],
+            )
+            for pid in range(1, 61)
+        ]
+        archives = [
+            dict(prediction_id=pid, schema_version=1, artifact=artifact, sha256=digest)
+            for pid in range(1, 61)
+        ]
+        tables = {
+            'competitions': [{'id': 7, 'code': 'EPL', 'name': 'Premier League', 'country': 'England', 'flag_code': 'gb-eng', 'espn_slug': 'eng.1', 'is_knockout_capable': False, 'sort_order': 1}],
+            'teams': [
+                {'id': 'h', 'name': 'Home', 'short_name': 'H', 'abbreviation': 'H', 'updated_at': stamp, 'ext_ids': {}},
+                {'id': 'a', 'name': 'Away', 'short_name': 'A', 'abbreviation': 'A', 'updated_at': stamp, 'ext_ids': {}},
+            ],
+            'matches': [dict(id='m', competition_code='EPL', season='2026', home_id='h', away_id='a', kickoff_utc='2026-12-05T12:00:00Z', updated_at=stamp)],
+            'predictions': predictions,
+            'prediction_inputs': archives,
+        }
+        archive_params = []
+
+        def get(_client, url, **kwargs):
+            table = url.rsplit('/', 1)[-1]
+            params = dict(kwargs['params'])
+            rows = list(tables.get(table, []))
+            if table == 'prediction_inputs':
+                archive_params.append(params)
+                cursor = params.get('prediction_id')
+                if isinstance(cursor, str) and cursor.startswith('gt.'):
+                    after = int(cursor[3:])
+                    rows = [r for r in rows if r['prediction_id'] > after]
+            offset = int(params['offset'])
+            limit = int(params['limit'])
+            return Response(200, json=rows[offset:offset + limit], request=Request('GET', url))
+
+        with tempfile.TemporaryDirectory() as temp, patch.object(state, '_get_sb_credentials', return_value=('https://audit.invalid', 'test-key')), patch('httpx.Client.get', get):
+            target = Path(temp) / 'cursor.db'
+            counts = state.restore(target)
+            self.assertEqual(counts['prediction_inputs'], 60)
+            with closing(sqlite3.connect(target)) as conn:
+                self.assertEqual(conn.execute('SELECT count(*) FROM prediction_inputs').fetchone()[0], 60)
+
+        self.assertEqual([p['limit'] for p in archive_params], [25, 25, 25, 25])
+        self.assertEqual([p['offset'] for p in archive_params], [0, 0, 0, 0])
+        self.assertEqual([p.get('prediction_id') for p in archive_params], [None, 'gt.25', 'gt.50', 'gt.60'])
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -1,0 +1,11 @@
+[Unit]
+Description=Run KickOdds Imminent Lineups Refresh every 15 minutes
+
+[Timer]
+OnCalendar=*-*-* *:15,30,45:00
+Persistent=true
+RandomizedDelaySec=20
+Unit=kickodds-lineups.service
+
+[Install]
+WantedBy=timers.target
