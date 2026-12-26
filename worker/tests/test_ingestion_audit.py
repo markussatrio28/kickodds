@@ -96,8 +96,32 @@ class IngestionAuditTests(unittest.TestCase):
         self.addCleanup(client.close)
         response = httpx.Response(503, request=httpx.Request("GET", "https://offline.invalid"))
         with patch.object(client.client, "get", return_value=response):
-            with self.assertRaises(RuntimeError):
+            with self.assertRaises(RuntimeError) as ctx:
                 client.fetch_scoreboard_window("EPL", days_back=0, days_ahead=0)
+        self.assertIn("HTTP 503", str(ctx.exception))
+
+    def test_espn_retries_transient_503_before_succeeding(self):
+        import httpx
+        client = EspnClient(retry_backoff=0.0)
+        self.addCleanup(client.close)
+        req = httpx.Request("GET", "https://offline.invalid")
+        resp_503 = httpx.Response(503, request=req)
+        resp_200 = httpx.Response(200, json={"events": []}, request=req)
+        with patch.object(client.client, "get", side_effect=[resp_503, resp_200]) as mocked_get:
+            data = client._get("https://offline.invalid")
+        self.assertEqual(data, {"events": []})
+        self.assertEqual(mocked_get.call_count, 2)
+
+    def test_espn_non_retryable_403_fails_fast_with_status_detail(self):
+        import httpx
+        client = EspnClient(retry_backoff=0.0)
+        self.addCleanup(client.close)
+        resp_403 = httpx.Response(403, request=httpx.Request("GET", "https://offline.invalid"))
+        with patch.object(client.client, "get", return_value=resp_403) as mocked_get:
+            with self.assertRaises(RuntimeError) as ctx:
+                client._get("https://offline.invalid")
+        self.assertIn("HTTP 403", str(ctx.exception))
+        self.assertEqual(mocked_get.call_count, 1)
 
     def test_rss_partial_failure_never_returns_partial_snapshot(self):
         import httpx

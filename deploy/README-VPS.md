@@ -71,7 +71,7 @@ journalctl -u kickodds-lineups -n 30 --no-pager
 journalctl -u kickodds-web -n 50 --no-pager
 
 # Jalankan update manual kapan saja
-sudo -u kickodds /opt/kickodds/deploy/scripts/run_worker.sh full
+sudo -H -u kickodds /opt/kickodds/deploy/scripts/run_worker.sh full
 
 # Perbarui kode dari GitHub di kemudian hari
 sudo bash /opt/kickodds/deploy/update_vps.sh

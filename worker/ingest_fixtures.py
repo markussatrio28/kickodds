@@ -90,7 +90,7 @@ def _upsert_match(conn, m: dict[str, Any]) -> None:
 
 
 def _fetch_summary_task(espn_slug: str, event_id: str, match_id: str, client: EspnClient | None = None) -> tuple[str, dict[str, Any] | None]:
-    c = client or EspnClient(timeout=12.0)
+    c = client or EspnClient(timeout=25.0)
     try:
         return match_id, c.fetch_match_summary(espn_slug, event_id)
     finally:

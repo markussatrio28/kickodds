@@ -10,17 +10,21 @@ if [[ "${EUID}" -ne 0 ]]; then
 fi
 
 echo "==> [1/5] Menarik kode terbaru dari Git..."
-sudo -u kickodds git -C "${APP_DIR}" pull --ff-only
+sudo -H -u kickodds git -C "${APP_DIR}" pull --ff-only
 chmod +x "${APP_DIR}/deploy/scripts/"*.sh "${APP_DIR}/deploy/"*.sh
 
+if [[ -f /etc/kickodds/worker.env ]] && ! grep -q '^KICKODDS_FORCE_IPV4=' /etc/kickodds/worker.env; then
+  echo 'KICKODDS_FORCE_IPV4=1' >> /etc/kickodds/worker.env
+fi
+
 echo "==> [2/5] Memperbarui dependensi Python worker..."
-sudo -u kickodds "${APP_DIR}/worker/.venv/bin/pip" install --quiet -r "${APP_DIR}/worker/requirements.txt"
+sudo -H -u kickodds "${APP_DIR}/worker/.venv/bin/pip" install --quiet -r "${APP_DIR}/worker/requirements.txt"
 
 echo "==> [3/5] Membangun ulang Next.js web..."
 (
   cd "${APP_DIR}/web"
-  sudo -u kickodds npm ci --no-audit --no-fund
-  sudo -u kickodds env \
+  sudo -H -u kickodds npm ci --no-audit --no-fund
+  sudo -H -u kickodds env \
     NODE_OPTIONS="--max-old-space-size=1280" \
     KICKODDS_DB_PATH="${DB_PATH}" \
     npm run build

@@ -164,9 +164,13 @@ EOF
 if [[ ! -f "${ENV_DIR}/worker.env" || -n "${GEMINI_KEY}" ]]; then
   cat > "${ENV_DIR}/worker.env" <<EOF
 KICKODDS_DB_PATH=${DB_PATH}
+KICKODDS_FORCE_IPV4=1
 GEMINI_MODEL=gemini-3.1-flash-lite
 GEMINI_API_KEY=${GEMINI_KEY}
 EOF
+fi
+if ! grep -q '^KICKODDS_FORCE_IPV4=' "${ENV_DIR}/worker.env"; then
+  echo 'KICKODDS_FORCE_IPV4=1' >> "${ENV_DIR}/worker.env"
 fi
 
 chown root:kickodds "${ENV_DIR}/web.env" "${ENV_DIR}/worker.env"
@@ -174,38 +178,55 @@ chmod 640 "${ENV_DIR}/web.env" "${ENV_DIR}/worker.env"
 
 echo "==> [5/9] Menyiapkan Python venv worker..."
 if [[ ! -x "${APP_DIR}/worker/.venv/bin/python" ]]; then
-  sudo -u kickodds python3 -m venv "${APP_DIR}/worker/.venv"
+  sudo -H -u kickodds python3 -m venv "${APP_DIR}/worker/.venv"
 fi
-sudo -u kickodds "${APP_DIR}/worker/.venv/bin/pip" install --quiet --upgrade pip
-sudo -u kickodds "${APP_DIR}/worker/.venv/bin/pip" install --quiet -r "${APP_DIR}/worker/requirements.txt"
+sudo -H -u kickodds "${APP_DIR}/worker/.venv/bin/pip" install --quiet --upgrade pip
+sudo -H -u kickodds "${APP_DIR}/worker/.venv/bin/pip" install --quiet -r "${APP_DIR}/worker/requirements.txt"
 
 echo "==> [6/9] Menyiapkan database SQLite (${DB_PATH})..."
+WORKER_SYNC_WARN="false"
 if [[ ! -f "${DB_PATH}" ]]; then
   if [[ "${MIGRATE_SUPABASE}" == "true" ]]; then
     echo "    Menarik histori dari Supabase sekali ke ${DB_PATH}..."
     (
       cd "${APP_DIR}/worker"
-      sudo -u kickodds env \
+      sudo -H -u kickodds env \
         KICKODDS_DB_PATH="${DB_PATH}" \
+        KICKODDS_FORCE_IPV4=1 \
         SUPABASE_URL="${MIGRATE_SUPABASE_URL}" \
         SUPABASE_SERVICE_ROLE_KEY="${MIGRATE_SUPABASE_SERVICE_ROLE_KEY}" \
         "${APP_DIR}/worker/.venv/bin/python" state.py
     )
-    echo "    Menjalankan update & backtest lokal pertama..."
-    sudo -u kickodds "${APP_DIR}/deploy/scripts/run_worker.sh" seed
   else
-    echo "    Menjalankan seed awal (backtest + jadwal + prediksi)..."
-    sudo -u kickodds "${APP_DIR}/deploy/scripts/run_worker.sh" seed
+    echo "    Menginisialisasi skema SQLite awal..."
+    (
+      cd "${APP_DIR}/worker"
+      sudo -H -u kickodds env KICKODDS_DB_PATH="${DB_PATH}" \
+        "${APP_DIR}/worker/.venv/bin/python" -c "from db import init_db; init_db()"
+    )
   fi
 else
-  echo "    Database ${DB_PATH} sudah ada; lewati inisialisasi awal."
+  echo "    Database ${DB_PATH} sudah ada; melanjutkan sinkronisasi data terbaru."
+fi
+
+BT_COUNT="$(sqlite3 "${DB_PATH}" "SELECT COUNT(*) FROM backtest_results;" 2>/dev/null || echo 0)"
+if [[ "${BT_COUNT}" -gt 0 ]]; then
+  INIT_MODE="full"
+else
+  INIT_MODE="seed"
+fi
+echo "    Menjalankan sinkronisasi worker awal (mode: ${INIT_MODE})..."
+if ! sudo -H -u kickodds "${APP_DIR}/deploy/scripts/run_worker.sh" "${INIT_MODE}"; then
+  WORKER_SYNC_WARN="true"
+  echo "    PERINGATAN: Sinkronisasi worker awal (${INIT_MODE}) gagal menghubungi sumber eksternal." >&2
+  echo "    Melanjutkan build web & konfigurasi HTTPS agar situs tetap aktif; timer kickodds-update akan mencoba ulang otomatis." >&2
 fi
 
 echo "==> [7/9] Build aplikasi web Next.js..."
 (
   cd "${APP_DIR}/web"
-  sudo -u kickodds npm ci --no-audit --no-fund
-  sudo -u kickodds env \
+  sudo -H -u kickodds npm ci --no-audit --no-fund
+  sudo -H -u kickodds env \
     NODE_OPTIONS="--max-old-space-size=1280" \
     KICKODDS_DB_PATH="${DB_PATH}" \
     npm run build
@@ -263,3 +284,9 @@ Cek status cepat:
   curl -s https://${DOMAIN}/api/health
 ============================================================
 EOF
+
+if [[ "${WORKER_SYNC_WARN}" == "true" ]]; then
+  echo
+  echo "CATATAN: Sync data awal belum selesai karena kendala sumber eksternal."
+  echo "Coba jalankan manual: sudo -H -u kickodds /opt/kickodds/deploy/scripts/run_worker.sh full"
+fi

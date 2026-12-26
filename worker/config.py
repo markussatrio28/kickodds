@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import socket
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -25,6 +26,28 @@ def _load_dotenv(env_path: Path) -> None:
 
 
 _load_dotenv(ROOT_DIR / ".env")
+
+_ORIG_GETADDRINFO = socket.getaddrinfo
+
+
+def _enable_ipv4_preference() -> None:
+    if getattr(socket.getaddrinfo, "_kickodds_ipv4", False):
+        return
+
+    def _ipv4_getaddrinfo(host, port, family=0, type=0, proto=0, flags=0):
+        res = _ORIG_GETADDRINFO(host, port, family, type, proto, flags)
+        if family in (0, socket.AF_UNSPEC):
+            v4 = [item for item in res if item[0] == socket.AF_INET]
+            if v4:
+                return v4
+        return res
+
+    _ipv4_getaddrinfo._kickodds_ipv4 = True  # type: ignore[attr-defined]
+    socket.getaddrinfo = _ipv4_getaddrinfo
+
+
+if os.environ.get("KICKODDS_FORCE_IPV4", "").strip() == "1":
+    _enable_ipv4_preference()
 
 DEFAULT_DB_PATH = ROOT_DIR / "data" / "kickodds.db"
 DB_PATH = Path(os.environ.get("KICKODDS_DB_PATH") or DEFAULT_DB_PATH)

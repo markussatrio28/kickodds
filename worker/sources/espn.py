@@ -6,6 +6,8 @@ Strictly ignores any odds/betting fields in upstream responses (PRD §2, §14).
 from __future__ import annotations
 
 import hashlib
+import os
+import time
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -16,8 +18,12 @@ from config import COMP_BY_CODE, COMPETITIONS, WIB, utc_now
 BASE = "https://site.api.espn.com/apis"
 HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
-    "Accept": "application/json",
+    "Accept": "application/json, text/plain, */*",
+    "Accept-Language": "en-US,en;q=0.9",
+    "Origin": "https://www.espn.com",
+    "Referer": "https://www.espn.com/",
 }
+RETRYABLE_STATUS = {408, 429, 500, 502, 503, 504}
 
 
 def _color_hex(raw: str | None, fallback: str) -> str:
@@ -97,22 +103,39 @@ def _parse_team(t: dict[str, Any], country: str | None = None) -> dict[str, Any]
 
 
 class EspnClient:
-    def __init__(self, timeout: float = 15.0) -> None:
-        self.client = httpx.Client(headers=HEADERS, timeout=timeout, follow_redirects=True)
+    def __init__(self, timeout: float = 30.0, max_retries: int = 3, retry_backoff: float = 0.35) -> None:
+        transport = None if os.environ.get("KICKODDS_ALLOW_IPV6") == "1" else httpx.HTTPTransport(local_address="0.0.0.0")
+        self.client = httpx.Client(headers=HEADERS, timeout=timeout, follow_redirects=True, transport=transport)
+        self.max_retries = max(1, int(max_retries))
+        self.retry_backoff = max(0.0, float(retry_backoff))
 
     def close(self) -> None:
         self.client.close()
 
     def _get(self, url: str) -> dict[str, Any] | None:
-        try:
-            r = self.client.get(url)
-            r.raise_for_status()
-            data = r.json()
-            if not isinstance(data, dict):
-                raise ValueError("expected JSON object")
-            return data
-        except (httpx.HTTPError, ValueError) as exc:
-            raise RuntimeError(f"ESPN source failed: {url}") from exc
+        for attempt in range(self.max_retries):
+            try:
+                r = self.client.get(url)
+                r.raise_for_status()
+                data = r.json()
+                if not isinstance(data, dict):
+                    raise ValueError("expected JSON object")
+                return data
+            except (httpx.HTTPError, ValueError) as exc:
+                retryable = isinstance(exc, (httpx.TimeoutException, httpx.TransportError)) or (
+                    isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code in RETRYABLE_STATUS
+                )
+                if retryable and attempt + 1 < self.max_retries:
+                    if self.retry_backoff > 0:
+                        time.sleep(self.retry_backoff * (2 ** attempt))
+                    continue
+                if isinstance(exc, httpx.HTTPStatusError):
+                    detail = f"HTTP {exc.response.status_code}"
+                else:
+                    msg = str(exc).strip()
+                    detail = f"{type(exc).__name__}: {msg[:120]}" if msg else type(exc).__name__
+                raise RuntimeError(f"ESPN source failed ({detail}): {url}") from exc
+        raise RuntimeError(f"ESPN source failed: {url}")
 
     def fetch_scoreboard_window(
         self,
