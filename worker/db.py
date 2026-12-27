@@ -672,19 +672,44 @@ def sync_all_to_supabase(db_path: Path = DB_PATH) -> dict[str, int]:
         sync_rows("team_form", forms, on_conflict="team_id,match_ref")
         counts["team_form"] = len(forms)
 
-        # 6. head_to_head
-        h2h = [
-            {
+        # 6. head_to_head (deduplicate SQLite TEXT dates that resolve to the same Postgres TIMESTAMPTZ)
+        def _h2h_pg_instant(raw: str) -> str:
+            from datetime import datetime, timezone
+            import re
+
+            s = str(raw or "").strip()
+            if len(s) == 10:
+                s = f"{s}T00:00:00+00:00"
+            else:
+                s = re.sub(
+                    r"\.(\d{1,5})(?=[+-]\d{2}:\d{2}|Z|$)",
+                    lambda m: "." + m.group(1).ljust(6, "0"),
+                    s,
+                ).replace("Z", "+00:00")
+            try:
+                dt = datetime.fromisoformat(s)
+                if dt.tzinfo is None:
+                    dt = dt.replace(tzinfo=timezone.utc)
+                return dt.astimezone(timezone.utc).isoformat()
+            except ValueError:
+                return s
+
+        h2h_by_key: dict[tuple[str, str, str, str], dict[str, Any]] = {}
+        for r in conn.execute("SELECT * FROM head_to_head").fetchall():
+            canon_ts = _h2h_pg_instant(r["past_date"])
+            key = (r["match_id"], canon_ts, r["home_team"], r["away_team"])
+            cand = {
                 "match_id": r["match_id"],
-                "past_date": r["past_date"],
+                "past_date": canon_ts,
                 "competition_name": r["competition_name"],
                 "home_team": r["home_team"],
                 "away_team": r["away_team"],
                 "home_score": r["home_score"],
                 "away_score": r["away_score"],
             }
-            for r in conn.execute("SELECT * FROM head_to_head").fetchall()
-        ]
+            if key not in h2h_by_key or len(str(r["past_date"])) > 10:
+                h2h_by_key[key] = cand
+        h2h = list(h2h_by_key.values())
         sync_rows("head_to_head", h2h, on_conflict="match_id,past_date,home_team,away_team")
         counts["head_to_head"] = len(h2h)
 

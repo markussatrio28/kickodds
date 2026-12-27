@@ -144,24 +144,34 @@ def _populate_historical_h2h(conn, extra_matches: list[dict[str, Any]] | None = 
         past = [pm for pm in pair_index.get(k, []) if _valid_h2h(pm, r)]
         past.sort(key=lambda pm: pm.get("kickoff_utc") or pm["date"])
         for pm in past[-6:]:
+            pdate = pm.get("kickoff_utc") or pm["date"]
             try:
-                conn.execute(
+                cur = conn.execute(
                     """
                     INSERT OR IGNORE INTO head_to_head
                       (match_id, past_date, competition_name, home_team, away_team, home_score, away_score)
-                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                    SELECT ?, ?, ?, ?, ?, ?, ?
+                    WHERE NOT EXISTS (
+                      SELECT 1 FROM head_to_head
+                      WHERE match_id = ? AND home_team = ? AND away_team = ?
+                        AND abs(julianday(past_date) - julianday(?)) < 1e-6
+                    )
                     """,
                     (
                         r["id"],
-                        pm.get("kickoff_utc") or pm["date"],
+                        pdate,
                         pm["competition_code"],
                         pm["home"],
                         pm["away"],
                         pm["home_goals"],
                         pm["away_goals"],
+                        r["id"],
+                        pm["home"],
+                        pm["away"],
+                        pdate,
                     ),
                 )
-                inserted += 1
+                inserted += cur.rowcount
             except Exception:
                 pass
     return inserted
@@ -291,11 +301,17 @@ def run(days_back: int = 3, days_ahead: int = 7, fixtures_only: bool = False) ->
                         """
                         INSERT OR IGNORE INTO head_to_head
                           (match_id, past_date, competition_name, home_team, away_team, home_score, away_score)
-                        VALUES (?, ?, ?, ?, ?, ?, ?)
+                        SELECT ?, ?, ?, ?, ?, ?, ?
+                        WHERE NOT EXISTS (
+                          SELECT 1 FROM head_to_head
+                          WHERE match_id = ? AND home_team = ? AND away_team = ?
+                            AND abs(julianday(past_date) - julianday(?)) < 1e-6
+                        )
                         """,
                         (
                             mid, h["past_date"], h.get("competition_name"),
                             h["home_team"], h["away_team"], h["home_score"], h["away_score"],
+                            mid, h["home_team"], h["away_team"], h["past_date"],
                         ),
                     )
 

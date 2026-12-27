@@ -95,6 +95,30 @@ class SyncAuditTests(unittest.TestCase):
                 self.assertEqual([(r[0], json.loads(r[1])) for r in rows], [("availability", {"team_id": "t", "player_name": "Recovered"})])
                 self.assertEqual(conn.execute("SELECT count(*) FROM availability").fetchone()[0], 0)
 
+    def test_h2h_deduplicates_date_only_and_timestamptz_equivalents(self):
+        import httpx
+        h2h_batches = []
+        def respond(request):
+            payload = json.loads(request.content)
+            if request.url.path.endswith('/sync_schema_version'):
+                return httpx.Response(200, json=2)
+            if request.url.path.endswith('/sync_scoped_rows') and payload.get('table_name') == 'head_to_head':
+                h2h_batches.extend(payload.get('rows') or [])
+            return httpx.Response(200, json=[])
+        client = httpx.Client(transport=httpx.MockTransport(respond))
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {'SUPABASE_URL': 'https://offline.invalid', 'SUPABASE_SECRET_KEY': 'test'}, clear=True), patch('httpx.Client', return_value=client):
+            path = Path(directory) / 'h2h.db'
+            db.init_db(path)
+            with db.get_conn(path) as conn:
+                conn.execute("INSERT INTO teams(id,name,short_name,abbreviation,updated_at) VALUES('t','T','T','T','2026-01-01')")
+                conn.execute("INSERT INTO matches(id,competition_code,season,home_id,away_id,kickoff_utc,updated_at) VALUES('m','EPL','2026','t','t','2026-12-05','2026-01-01')")
+                conn.execute("INSERT INTO head_to_head(match_id,past_date,competition_name,home_team,away_team,home_score,away_score) VALUES('m','2024-04-20','EPL','Arsenal','Chelsea',2,1)")
+                conn.execute("INSERT INTO head_to_head(match_id,past_date,competition_name,home_team,away_team,home_score,away_score) VALUES('m','2024-04-20T00:00:00+00:00','EPL','Arsenal','Chelsea',2,1)")
+            counts = db.sync_all_to_supabase(path)
+        self.assertEqual(counts['head_to_head'], 1)
+        self.assertEqual(len(h2h_batches), 1)
+        self.assertEqual(h2h_batches[0]['past_date'], '2024-04-20T00:00:00+00:00')
+
 
 if __name__ == "__main__":
     unittest.main()
