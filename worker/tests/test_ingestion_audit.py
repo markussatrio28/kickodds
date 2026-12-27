@@ -286,6 +286,63 @@ class IngestionAuditTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 client.fetch_league_news("EPL")
 
+    def test_boxscore_xg_distinguishes_shot_quality_and_blocked_shots(self):
+        from sources.espn import _compute_boxscore_xg
+        dominant = {
+            "totalShots": "16", "shotsOnTarget": "6", "blockedShots": "2",
+            "wonCorners": "8", "possessionPct": "65.0", "accuratePasses": "520",
+            "accurateCrosses": "10", "totalLongBalls": "40",
+        }
+        speculative = {
+            "totalShots": "16", "shotsOnTarget": "6", "blockedShots": "8",
+            "wonCorners": "2", "possessionPct": "34.0", "accuratePasses": "200",
+            "accurateCrosses": "1", "totalLongBalls": "75",
+        }
+        xg_dom = _compute_boxscore_xg(dominant, any_red_card=False)
+        xg_spec = _compute_boxscore_xg(speculative, any_red_card=False)
+        self.assertIsNotNone(xg_dom)
+        self.assertIsNotNone(xg_spec)
+        self.assertGreater(xg_dom, xg_spec)
+        xg_red = _compute_boxscore_xg({**dominant, "shotsOnTarget": "11", "totalShots": "24"}, any_red_card=True)
+        xg_normal = _compute_boxscore_xg({**dominant, "shotsOnTarget": "11", "totalShots": "24"}, any_red_card=False)
+        self.assertLess(xg_red, xg_normal)
+
+    def test_fpl_bootstrap_parses_verified_timestamps_and_importance(self):
+        from sources.fpl import FPL_SOURCE, parse_fpl_bootstrap
+        payload = {
+            "teams": [{"id": 1, "name": "Arsenal"}, {"id": 2, "name": "Spurs"}],
+            "elements": [
+                # Key injured player with valid UTC timestamp -> included as key
+                {"first_name": "Bukayo", "second_name": "Saka", "web_name": "Saka", "team": 1, "status": "i",
+                 "chance_of_playing_next_round": 0, "news": "Thigh injury", "news_added": "2026-10-21T20:30:00Z",
+                 "minutes": 900, "starts": 10, "goals_scored": 5, "assists": 4, "expected_goal_involvements": "6.2"},
+                # Reserve youth player (0 mins) -> excluded
+                {"first_name": "Youth", "second_name": "Player", "web_name": "Youth", "team": 1, "status": "i",
+                 "chance_of_playing_next_round": 0, "news": "Knock", "news_added": "2026-10-21T20:30:00Z",
+                 "minutes": 0, "starts": 0, "goals_scored": 0, "assists": 0, "expected_goal_involvements": "0.0"},
+                # Missing timezone / date-only -> excluded
+                {"first_name": "No", "second_name": "Tz", "web_name": "NoTz", "team": 1, "status": "s",
+                 "chance_of_playing_next_round": 0, "news": "Suspended", "news_added": "2026-10-21",
+                 "minutes": 800, "starts": 9, "goals_scored": 2, "assists": 1, "expected_goal_involvements": "2.0"},
+                # Suspended starter -> included as starter
+                {"first_name": "Pedro", "second_name": "Porro", "web_name": "Porro", "team": 2, "status": "s",
+                 "chance_of_playing_next_round": 0, "news": "Red card", "news_added": "2026-10-22T12:00:00Z",
+                 "minutes": 500, "starts": 5, "goals_scored": 1, "assists": 1, "expected_goal_involvements": "1.7"},
+            ],
+        }
+        db_teams = [
+            {"id": "espn_ars", "name": "Arsenal", "short_name": "Arsenal"},
+            {"id": "espn_tot", "name": "Tottenham Hotspur", "short_name": "Tottenham"},
+        ]
+        rows = parse_fpl_bootstrap(payload, db_teams)
+        self.assertEqual(len(rows), 2)
+        by_name = {r["player_name"]: r for r in rows}
+        self.assertEqual(by_name["Bukayo Saka"]["importance"], "key")
+        self.assertEqual(by_name["Bukayo Saka"]["source"], FPL_SOURCE)
+        self.assertEqual(by_name["Pedro Porro"]["type"], "suspension")
+        self.assertEqual(by_name["Pedro Porro"]["team_id"], "espn_tot")
+        self.assertEqual(by_name["Pedro Porro"]["importance"], "starter")
+
 
 if __name__ == "__main__":
     unittest.main()

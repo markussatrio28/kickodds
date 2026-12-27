@@ -10,6 +10,7 @@ from typing import Any
 from config import COMPETITIONS, is_whitelisted_url, utc_now
 from db import get_conn, init_db, log_pipeline_run
 from sources.espn import EspnClient
+from sources.fpl import FPL_SOURCE, fetch_fpl_availability
 from sources.rss import fetch_rss_articles, tag_article_teams
 
 def _extract_availability_from_news(conn, article: dict[str, Any], team_ids: list[str]) -> int:
@@ -18,7 +19,7 @@ def _extract_availability_from_news(conn, article: dict[str, Any], team_ids: lis
 
 
 def _fetch_predicted_lineup_task(espn_slug: str, team_espn_id: str, match_id: str) -> tuple[str, dict[str, Any] | None]:
-    c = EspnClient(timeout=12.0)
+    c = EspnClient(timeout=25.0)
     try:
         return match_id, c.fetch_team_last_lineup(espn_slug, team_espn_id)
     finally:
@@ -62,7 +63,7 @@ def refresh_lineups(only_imminent: bool = False) -> int:
 
     updated = 0
     if only_imminent:
-        espn = EspnClient(timeout=12.0)
+        espn = EspnClient(timeout=25.0)
         try:
             with get_conn() as conn:
                 ts = utc_now().isoformat()
@@ -156,7 +157,7 @@ def _run(only_lineups: bool = False) -> dict[str, int]:
 
     # 1. Fetch RSS whitelist feeds + ESPN league news
     articles = fetch_rss_articles(max_per_feed=35)
-    espn = EspnClient(timeout=12.0)
+    espn = EspnClient(timeout=25.0)
     try:
         for comp in COMPETITIONS:
             for a in espn.fetch_league_news(comp["code"]):
@@ -214,6 +215,45 @@ def _run(only_lineups: bool = False) -> dict[str, int]:
             if tids:
                 conn.execute("UPDATE news SET team_ids = ? WHERE id = ?", (json.dumps(tids), row["id"]))
                 avail_saved += _extract_availability_from_news(conn, dict(row), tids)
+
+    if any(c.get("code") == "EPL" for c in COMPETITIONS):
+        try:
+            fpl_rows = fetch_fpl_availability(teams)
+        except Exception as exc:
+            print(f"[squads_news] FPL availability warning: {exc}")
+            fpl_rows = None
+        if fpl_rows is not None:
+            active_keys = {(r["team_id"], r["player_name"]) for r in fpl_rows}
+            with get_conn() as conn:
+                existing = conn.execute(
+                    "SELECT team_id, player_name FROM availability WHERE source = ?",
+                    (FPL_SOURCE,),
+                ).fetchall()
+                for er in existing:
+                    if (er["team_id"], er["player_name"]) not in active_keys:
+                        conn.execute(
+                            "DELETE FROM availability WHERE team_id = ? AND player_name = ? AND source = ?",
+                            (er["team_id"], er["player_name"], FPL_SOURCE),
+                        )
+                for r in fpl_rows:
+                    conn.execute(
+                        """
+                        INSERT INTO availability (team_id, player_name, type, detail, importance, source, source_url, updated_at)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                        ON CONFLICT(team_id, player_name) DO UPDATE SET
+                          type=excluded.type,
+                          detail=excluded.detail,
+                          importance=excluded.importance,
+                          source=excluded.source,
+                          source_url=excluded.source_url,
+                          updated_at=excluded.updated_at
+                        """,
+                        (
+                            r["team_id"], r["player_name"], r["type"], r["detail"],
+                            r["importance"], r["source"], r["source_url"], r["updated_at"],
+                        ),
+                    )
+                avail_saved += len(fpl_rows)
 
     lu_cnt = refresh_lineups(only_imminent=True)
     lu_cnt += refresh_lineups(only_imminent=False)

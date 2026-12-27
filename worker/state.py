@@ -22,8 +22,8 @@ TABLES = (
 )
 
 
-def restore(target: Path = DB_PATH, *, bootstrap: bool = False) -> dict[str, int]:
-    if target.exists():
+def restore(target: Path = DB_PATH, *, bootstrap: bool = False, replace: bool = False) -> dict[str, int]:
+    if target.exists() and not replace:
         raise RuntimeError('Local state already exists; restore only into a new path to preserve unsynced changes')
     url, key = _get_sb_credentials()
     if not url or not key:
@@ -99,8 +99,14 @@ def restore(target: Path = DB_PATH, *, bootstrap: bool = False) -> dict[str, int
             conn.execute('PRAGMA journal_mode=DELETE')
             if conn.execute('PRAGMA quick_check').fetchone()[0] != 'ok':
                 raise RuntimeError('Restored database failed integrity check')
-        # Same-directory hard link publishes atomically and refuses an existing destination.
-        os.link(stage, target)
+        if replace and target.exists():
+            with closing(sqlite3.connect(stage)) as src_conn, closing(sqlite3.connect(target, timeout=30.0)) as dst_conn:
+                dst_conn.execute('PRAGMA journal_mode=WAL')
+                src_conn.backup(dst_conn)
+                dst_conn.execute('PRAGMA wal_checkpoint(TRUNCATE)')
+        else:
+            # Same-directory hard link publishes atomically and refuses an existing destination.
+            os.link(stage, target)
         return counts
     finally:
         for suffix in ('', '-wal', '-shm'):
@@ -110,5 +116,6 @@ def restore(target: Path = DB_PATH, *, bootstrap: bool = False) -> dict[str, int
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--bootstrap', action='store_true', help='Allow a genuinely empty remote on initial setup')
+    parser.add_argument('--replace', action='store_true', help='Atomically mirror remote state into an existing local SQLite DB')
     args = parser.parse_args()
-    print(json.dumps(restore(bootstrap=args.bootstrap), sort_keys=True))
+    print(json.dumps(restore(bootstrap=args.bootstrap, replace=args.replace), sort_keys=True))

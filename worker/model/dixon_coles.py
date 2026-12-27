@@ -15,6 +15,20 @@ DEFAULT_HOME_ADV = 0.25
 DEFAULT_RHO = -0.075
 # Temperature scaling calibrated on 3-season walk-forward backtest (fixes 80-100% overconfidence)
 DEFAULT_CALIBRATION_TEMP = 1.12
+LEAGUE_CALIBRATION_TEMP: dict[str, float] = {
+    "EPL": 1.08,
+    "BL1": 1.08,
+    "FL1": 1.08,
+    "SA": 1.05,
+    "PD": 1.04,
+    "UCL": 1.08,
+    "UEL": 1.08,
+    "UECL": 1.10,
+}
+
+
+def league_temperature(comp_code: str) -> float:
+    return LEAGUE_CALIBRATION_TEMP.get(comp_code, DEFAULT_CALIBRATION_TEMP)
 
 
 def dixon_coles_tau(x: int, y: int, lam: float, mu: float, rho: float) -> float:

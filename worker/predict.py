@@ -21,6 +21,7 @@ from model.dixon_coles import (
     DEFAULT_CALIBRATION_TEMP,
     DEFAULT_RHO,
     fit_dixon_coles_league,
+    league_temperature,
 )
 from model.elo import UEFA_COMPS, EloEngine, expected_score
 from model.research import analyze_qualitative
@@ -28,6 +29,7 @@ from model.numeric import MODEL_SOURCE, predict_snapshot
 from model.replay_archive import archive_prediction, provenance
 from dataclasses import asdict
 from sources.espn import EspnClient
+from sources.fpl import FPL_SOURCE
 from sources.openfootball import load_historical_matches, normalize_team_name
 
 
@@ -187,8 +189,48 @@ def _build_state_at_cutoff(
     return elo, dc_by_comp
 
 
+def _load_verified_availability(
+    conn,
+    team_id: str,
+    as_of: datetime,
+    official_starters: set[str],
+) -> list[dict[str, Any]]:
+    """Load strictly verified, timezone-stamped pre-cutoff availability snapshots."""
+    cutoff_old = (as_of - timedelta(days=60)).isoformat()
+    rows = conn.execute(
+        """
+        SELECT * FROM availability
+        WHERE team_id = ?
+          AND source = ?
+          AND length(updated_at) > 10
+          AND julianday(updated_at) < julianday(?)
+          AND julianday(updated_at) >= julianday(?)
+        ORDER BY CASE importance WHEN 'key' THEN 0 WHEN 'starter' THEN 1 ELSE 2 END, player_name ASC
+        """,
+        (team_id, FPL_SOURCE, as_of.isoformat(), cutoff_old),
+    ).fetchall()
+    starter_lowers = {s.strip().lower() for s in official_starters if s and s.strip()}
+    starter_lasts = {s.split()[-1] for s in starter_lowers if len(s.split()[-1]) >= 4}
+    out: list[dict[str, Any]] = []
+    for r in rows:
+        raw_ts = str(r["updated_at"] or "").strip()
+        try:
+            dt = datetime.fromisoformat(raw_ts.replace("Z", "+00:00"))
+        except ValueError:
+            continue
+        if dt.tzinfo is None or dt.astimezone(timezone.utc) >= as_of:
+            continue
+        pname = str(r["player_name"] or "").strip()
+        plower = pname.lower()
+        plast = plower.split()[-1] if plower else ""
+        if starter_lowers and (plower in starter_lowers or (len(plast) >= 4 and plast in starter_lasts)):
+            continue
+        out.append(dict(r))
+    return out
+
+
 def _detect_lineup_rotation(conn, match_id: str, team_id: str) -> tuple[float, int]:
-    """Compare official match starters against team's previous starters to detect heavy squad rotation."""
+    """Compare official starters vs previous match, weighted by starter regularity & attacking position."""
     cur_lu = conn.execute(
         "SELECT players, is_official FROM lineups WHERE match_id=? AND team_id=?",
         (match_id, team_id),
@@ -210,27 +252,62 @@ def _detect_lineup_rotation(conn, match_id: str, team_id: str) -> tuple[float, i
         JOIN matches m ON m.id = l.match_id
         WHERE l.team_id = ? AND l.match_id != ? AND m.status = 'FINISHED'
           AND julianday(m.kickoff_utc) < julianday((SELECT kickoff_utc FROM matches WHERE id=?))
-        ORDER BY julianday(m.kickoff_utc) DESC LIMIT 1
+        ORDER BY julianday(m.kickoff_utc) DESC LIMIT 5
         """,
         (team_id, match_id, match_id),
     ).fetchall()
     if not prev_rows:
         return 1.0, 0
 
+    last_players = json.loads(prev_rows[0]["players"] or "[]")
     regulars: set[str] = set()
-    for pr in prev_rows:
-        for p in json.loads(pr["players"] or "[]"):
-            if p.get("starter") and p.get("name"):
-                regulars.add(p["name"])
+    pos_by_name: dict[str, str] = {}
+    for p in last_players:
+        if p.get("starter") and p.get("name"):
+            name = p["name"]
+            regulars.add(name)
+            pos_by_name[name] = str(p.get("position") or "").strip().upper()
     if len(regulars) < 9:
         return 1.0, 0
 
-    missing_regulars = len(regulars - cur_starters)
-    # Heavy rotation if >= 5 regulars missing compared to recent 1-2 finished games
-    if missing_regulars >= 6:
-        return 0.94, missing_regulars
-    if missing_regulars >= 4:
-        return 0.97, missing_regulars
+    missing = regulars - cur_starters
+    if not missing:
+        return 1.0, 0
+
+    freq: dict[str, int] = {}
+    for pr in prev_rows:
+        for p in json.loads(pr["players"] or "[]"):
+            if p.get("starter") and p.get("name"):
+                freq[p["name"]] = freq.get(p["name"], 0) + 1
+
+    attack_pos = {"F", "FW", "ST", "CF", "LW", "RW", "AM", "SS"}
+    gk_pos = {"G", "GK"}
+    mid_pos = {"M", "MF", "CM", "DM", "LM", "RM", "CDM", "CAM"}
+    def_pos = {"D", "DF", "CB", "LB", "RB", "WB", "LWB", "RWB"}
+
+    weighted_missing = 0.0
+    for name in missing:
+        pos = pos_by_name.get(name, "")
+        if pos in attack_pos:
+            pos_w = 1.30
+        elif pos in gk_pos:
+            pos_w = 1.15
+        elif pos in mid_pos:
+            pos_w = 1.05
+        elif pos in def_pos:
+            pos_w = 0.90
+        else:
+            pos_w = 1.0
+        freq_w = 1.20 if (len(prev_rows) >= 3 and freq.get(name, 0) >= 3) else 1.0
+        weighted_missing += pos_w * freq_w
+
+    missing_cnt = len(missing)
+    if weighted_missing >= 6.0:
+        return 0.93, missing_cnt
+    if weighted_missing >= 4.0:
+        return 0.96, missing_cnt
+    if weighted_missing >= 2.4:
+        return 0.98, missing_cnt
     return 1.0, 0
 
 
@@ -327,8 +404,16 @@ def run(include_recent_finished: bool = True, force: bool = False) -> dict[str, 
             if m["status"] in ("LIVE", "FINISHED") or _parse_dt(now_iso) >= _parse_dt(m["kickoff_utc"]):
                 continue
 
-            lu_rows = conn.execute("SELECT team_id, is_official, formation FROM lineups WHERE match_id = ?", (mid,)).fetchall()
+            lu_rows = conn.execute("SELECT team_id, is_official, formation, players FROM lineups WHERE match_id = ?", (mid,)).fetchall()
             has_official_lu = any(r["is_official"] == 1 for r in lu_rows)
+            official_starters_by_team: dict[str, set[str]] = {}
+            for lr in lu_rows:
+                if lr["is_official"] == 1:
+                    official_starters_by_team[lr["team_id"]] = {
+                        p.get("name")
+                        for p in json.loads(lr["players"] or "[]")
+                        if p.get("starter") and p.get("name")
+                    }
             version = _determine_version(m["kickoff_utc"], has_official_lu)
 
             if not force:
@@ -397,9 +482,8 @@ def run(include_recent_finished: bool = True, force: bool = False) -> dict[str, 
                 (mid, m["kickoff_utc"]),
             ).fetchall()
 
-            # ponytail: no roster/status provenance in schema; enable only after verified snapshots exist.
-            avail_h: list[dict[str, Any]] = []
-            avail_a: list[dict[str, Any]] = []
+            avail_h = _load_verified_availability(conn, m["home_id"], as_of, official_starters_by_team.get(m["home_id"], set()))
+            avail_a = _load_verified_availability(conn, m["away_id"], as_of, official_starters_by_team.get(m["away_id"], set()))
 
             cutoff_news = (as_of - timedelta(days=7)).isoformat()
             all_recent_news = [
@@ -460,7 +544,7 @@ def run(include_recent_finished: bool = True, force: bool = False) -> dict[str, 
                 'base': dict(eh=eh + (15.0 if comp_code in UEFA_COMPS else 0.0), ea=ea,
                              hp=[att_h, def_h], ap=[att_a, def_a], intercept=mu0,
                              home_adv=h_adv, home_form=hf, away_form=af),
-                'multipliers': [[], []], 'rho': rho, 'temperature': DEFAULT_CALIBRATION_TEMP,
+                'multipliers': [[], []], 'rho': rho, 'temperature': league_temperature(comp_code),
                 'aggregate': [m['agg_home'], m['agg_away']] if m['leg'] == 2 and m['agg_home'] is not None and m['agg_away'] is not None else None,
             }
             mult_h, mult_a = numeric_inputs['multipliers']
@@ -638,16 +722,19 @@ def run(include_recent_finished: bool = True, force: bool = False) -> dict[str, 
                     }
                 )
 
-            for side_rot, rot_cnt, tname in (("home", rot_cnt_h, m["home_name"]), ("away", rot_cnt_a, m["away_name"])):
-                if rot_cnt >= 4:
+            for side_rot, rot_mult, rot_cnt, tname in (
+                ("home", rot_mult_h, rot_cnt_h, m["home_name"]),
+                ("away", rot_mult_a, rot_cnt_a, m["away_name"]),
+            ):
+                if rot_mult < 1.0:
                     factors.append(
                         {
                             "team": side_rot,
                             "direction": "down",
                             "category": "tactical",
-                            "summary": f"Rotasi pada lineup resmi {tname}: {rot_cnt} starter reguler digantikan dari laga sebelumnya",
-                            "impact": "sedang" if rot_cnt >= 6 else "kecil",
-                            "delta_pct": -5.0 if rot_cnt >= 6 else -3.0,
+                            "summary": f"Rotasi pada lineup resmi {tname}: {rot_cnt} starter laga sebelumnya digantikan",
+                            "impact": "sedang" if rot_mult <= 0.96 else "kecil",
+                            "delta_pct": round((rot_mult - 1.0) * 100.0, 1),
                             "source_name": "Analisis Lineup Resmi",
                             "source_url": None,
                             "source_date": now_iso[:10],

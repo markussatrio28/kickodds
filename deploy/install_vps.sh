@@ -244,10 +244,14 @@ systemctl enable --now \
   kickodds-backtest.timer \
   kickodds-backup.timer
 
-sed "s#__DOMAIN__#${DOMAIN}#g" "${APP_DIR}/deploy/Caddyfile.template" > /etc/caddy/Caddyfile
-caddy validate --config /etc/caddy/Caddyfile >/dev/null
-systemctl enable --now caddy
-systemctl reload caddy
+if ss -tulpn 2>/dev/null | grep -qE ':(80|443)\b' && ! systemctl is-active --quiet caddy; then
+  echo "    Port 80/443 sudah dipakai proxy lain; melewati konfigurasi caddy.service bawaan."
+else
+  sed "s#__DOMAIN__#${DOMAIN}#g" "${APP_DIR}/deploy/Caddyfile.template" > /etc/caddy/Caddyfile
+  caddy validate --config /etc/caddy/Caddyfile >/dev/null
+  systemctl enable --now caddy
+  systemctl reload caddy
+fi
 
 echo "==> [9/9] Memverifikasi /api/health..."
 HEALTH_OK="false"

@@ -102,6 +102,50 @@ def _parse_team(t: dict[str, Any], country: str | None = None) -> dict[str, Any]
     }
 
 
+def _compute_boxscore_xg(stats_map: dict[str, Any], any_red_card: bool = False) -> float | None:
+    """Estimate shot-quality xG from ESPN boxscore stats (3-tier shots + box pressure + red-card damp)."""
+    def _num(key: str) -> float:
+        try:
+            return float(stats_map.get(key) or 0.0)
+        except (ValueError, TypeError):
+            return 0.0
+
+    shots = _num("totalShots")
+    sot = _num("shotsOnTarget")
+    if shots <= 0 and sot <= 0:
+        return None
+    pen_shots = _num("penaltyKickShots")
+    corners = _num("wonCorners")
+    blocked = min(max(0.0, shots - sot), max(0.0, _num("blockedShots")))
+    non_pen_sot = max(0.0, sot - pen_shots)
+    unblocked_off = max(0.0, shots - sot - blocked)
+
+    acc_passes = _num("accuratePasses")
+    poss = _num("possessionPct")
+    acc_crosses = _num("accurateCrosses")
+    long_balls = _num("totalLongBalls")
+    if acc_passes > 0 or poss > 0:
+        control = ((poss - 50.0) / 100.0 if poss > 0 else 0.0) + min(
+            0.18, max(-0.12, (acc_passes - 340.0) / 1800.0)
+        )
+        box_delivery = min(0.06, (acc_crosses + corners) * 0.003)
+        direct_pen = 0.04 if (acc_passes > 0 and long_balls / max(1.0, acc_passes) > 0.22) else 0.0
+        qual_mult = max(0.88, min(1.14, 1.0 + 0.35 * control + box_delivery - direct_pen))
+    else:
+        qual_mult = 1.0
+
+    xg = (
+        (0.305 * qual_mult) * non_pen_sot
+        + (0.072 * qual_mult) * unblocked_off
+        + 0.042 * blocked
+        + 0.76 * pen_shots
+        + 0.018 * corners
+    )
+    if any_red_card and xg > 2.2:
+        xg = 2.2 + 0.65 * (xg - 2.2)
+    return round(min(5.5, xg), 2)
+
+
 class EspnClient:
     def __init__(self, timeout: float = 30.0, max_retries: int = 3, retry_backoff: float = 0.35) -> None:
         transport = None if os.environ.get("KICKODDS_ALLOW_IPV6") == "1" else httpx.HTTPTransport(local_address="0.0.0.0")
@@ -314,31 +358,27 @@ class EspnClient:
             "match_xg": {},  # team_id -> (xg_for, xg_against) from shots/SoT/penalties/corners
         }
 
-        # Compute shot-based Expected Goals (xG) from boxscore for completed matches
+        # Compute context-adjusted 3-tier shot-quality xG from boxscore for completed matches
         bs_teams = (data.get("boxscore") or {}).get("teams") or []
         if len(bs_teams) == 2:
-            team_xgs: list[tuple[str, float]] = []
+            parsed_stats: list[tuple[str, dict[str, Any]]] = []
+            any_red = False
             for bt in bs_teams:
                 tid_raw = (bt.get("team") or {}).get("id")
                 if not tid_raw:
                     continue
                 stats_map = {s.get("name"): s.get("displayValue") for s in (bt.get("statistics") or [])}
-
-                def _num(key: str) -> float:
-                    try:
-                        return float(stats_map.get(key) or 0.0)
-                    except (ValueError, TypeError):
-                        return 0.0
-
-                shots = _num("totalShots")
-                sot = _num("shotsOnTarget")
-                pen_shots = _num("penaltyKickShots")
-                corners = _num("wonCorners")
-                if shots > 0 or sot > 0:
-                    non_pen_sot = max(0.0, sot - pen_shots)
-                    off_target = max(0.0, shots - sot)
-                    xg = 0.31 * non_pen_sot + 0.065 * off_target + 0.76 * pen_shots + 0.02 * corners
-                    team_xgs.append((f"espn_{tid_raw}", round(min(5.5, xg), 2)))
+                try:
+                    if float(stats_map.get("redCards") or 0.0) > 0:
+                        any_red = True
+                except (ValueError, TypeError):
+                    pass
+                parsed_stats.append((f"espn_{tid_raw}", stats_map))
+            team_xgs: list[tuple[str, float]] = []
+            for tid_key, stats_map in parsed_stats:
+                xg_val = _compute_boxscore_xg(stats_map, any_red_card=any_red)
+                if xg_val is not None:
+                    team_xgs.append((tid_key, xg_val))
             if len(team_xgs) == 2:
                 out["match_xg"][team_xgs[0][0]] = (team_xgs[0][1], team_xgs[1][1])
                 out["match_xg"][team_xgs[1][0]] = (team_xgs[1][1], team_xgs[0][1])
@@ -532,8 +572,16 @@ class EspnClient:
         now = utc_now()
         cur_ym = now.strftime("%Y%m")
 
-        # Generate YYYYMM list: 2025-26 UEFA months + 2026-27 current season months up to cur_ym
-        uefa_2526_months = ["202509", "202510", "202511", "202512", "202601", "202602", "202603", "202604", "202605"]
+        # Generate YYYYMM list: 2023-26 UEFA months + 2026-27 current season months up to cur_ym
+        uefa_hist_months = [
+            ym
+            for ym in (
+                "202309", "202310", "202311", "202312", "202402", "202403", "202404", "202405",
+                "202409", "202410", "202411", "202412", "202501", "202502", "202503", "202504", "202505",
+                "202509", "202510", "202511", "202512", "202601", "202602", "202603", "202604", "202605",
+            )
+            if ym <= cur_ym
+        ]
         cur_season_months: list[str] = []
         y, m = 2026, 8
         while f"{y:04d}{m:02d}" <= cur_ym:
@@ -549,7 +597,7 @@ class EspnClient:
         for comp in COMPETITIONS:
             code = comp["code"]
             slug = comp["espn_slug"]
-            months = (uefa_2526_months + cur_season_months) if comp["is_knockout_capable"] else cur_season_months
+            months = (uefa_hist_months + cur_season_months) if comp["is_knockout_capable"] else cur_season_months
 
             for ym in months:
                 cfile = cache_dir / f"{code}_{ym}.json"
@@ -585,12 +633,15 @@ class EspnClient:
                         at_name = (ac.get("team") or {}).get("displayName") or ""
                         if not ht_name or not at_name:
                             continue
+                        yr_i, mo_i = int(ym[:4]), int(ym[4:6])
+                        start_yr = yr_i if mo_i >= 7 else yr_i - 1
+                        season_lbl = f"{start_yr}-{str(start_yr + 1)[-2:]}"
                         raw_events.append(
                             {
                                 "id": str(ev.get("id")),
                                 "date": _parse_iso_utc(ev.get("date"))[:10],
                                 "kickoff_utc": _parse_iso_utc(ev.get("date")) if ev.get("date") and len(ev["date"]) > 10 else None,
-                                "season": "2025-26" if ym < "202607" else "2026-27",
+                                "season": season_lbl,
                                 "home": ht_name,
                                 "away": at_name,
                                 "home_goals": int(hs),

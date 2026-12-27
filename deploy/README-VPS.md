@@ -76,6 +76,9 @@ sudo -H -u kickodds /opt/kickodds/deploy/scripts/run_worker.sh full
 # Perbarui kode dari GitHub di kemudian hari
 sudo bash /opt/kickodds/deploy/update_vps.sh
 
+# Aktifkan mode mirror otomatis Supabase -> SQLite lokal (jika IP VPS diblokir CDN ESPN)
+sudo bash /opt/kickodds/deploy/update_vps.sh --enable-supabase-mirror
+
 # Ubah GEMINI_API_KEY nanti
 sudo nano /etc/kickodds/worker.env
 ```

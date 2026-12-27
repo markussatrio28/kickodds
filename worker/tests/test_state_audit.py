@@ -163,6 +163,39 @@ class StateRecoveryTests(unittest.TestCase):
         self.assertEqual([p['offset'] for p in archive_params], [0, 0, 0, 0])
         self.assertEqual([p.get('prediction_id') for p in archive_params], [None, 'gt.25', 'gt.50', 'gt.60'])
 
+    def test_replace_mode_atomically_updates_existing_wal_db_and_preserves_on_failure(self):
+        import state
+        from httpx import Request, Response
+
+        stamp = '2026-12-01T12:00:00Z'
+        remote_tables = {
+            'competitions': [{'id': 7, 'code': 'EPL', 'name': 'Premier League', 'country': 'England', 'flag_code': 'gb-eng', 'espn_slug': 'eng.1', 'is_knockout_capable': False, 'sort_order': 1}],
+            'teams': [{'id': 'h', 'name': 'Arsenal Updated', 'short_name': 'ARS', 'abbreviation': 'ARS', 'updated_at': stamp, 'ext_ids': {}}],
+        }
+
+        def get_ok(_client, url, **kwargs):
+            table = url.rsplit('/', 1)[-1]
+            offset = int(kwargs['params']['offset'])
+            rows = remote_tables.get(table, [])
+            return Response(200, json=rows[offset:offset + 500], request=Request('GET', url))
+
+        with tempfile.TemporaryDirectory() as temp:
+            target = Path(temp) / 'live.db'
+            db.init_db(target)
+            with db.get_conn(target) as conn:
+                conn.execute("INSERT INTO teams(id,name,short_name,abbreviation,updated_at) VALUES('h','Old Name','OLD','OLD',?)", (stamp,))
+            with patch.object(state, '_get_sb_credentials', return_value=('https://audit.invalid', 'test-key')), patch('httpx.Client.get', get_ok):
+                counts = state.restore(target, replace=True)
+            self.assertEqual(counts['teams'], 1)
+            with closing(sqlite3.connect(target)) as conn:
+                self.assertEqual(conn.execute("SELECT name FROM teams WHERE id='h'").fetchone()[0], 'Arsenal Updated')
+            # A subsequent failed replace must leave live.db untouched.
+            with patch.object(state, '_get_sb_credentials', return_value=('https://audit.invalid', 'test-key')), patch('httpx.Client.get', side_effect=RuntimeError('network down')):
+                with self.assertRaisesRegex(RuntimeError, 'network down'):
+                    state.restore(target, replace=True)
+            with closing(sqlite3.connect(target)) as conn:
+                self.assertEqual(conn.execute("SELECT name FROM teams WHERE id='h'").fetchone()[0], 'Arsenal Updated')
+
 
 if __name__ == '__main__':
     unittest.main()

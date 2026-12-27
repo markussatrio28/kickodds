@@ -33,6 +33,10 @@ fi
 
 cd "${WORKER_DIR}"
 
+if [[ "${KICKODDS_SYNC_MODE:-direct}" == "supabase_mirror" ]]; then
+  exec "${PYTHON_BIN}" state.py --replace
+fi
+
 case "${MODE}" in
   full)
     exec "${PYTHON_BIN}" run_all.py --skip-backtest

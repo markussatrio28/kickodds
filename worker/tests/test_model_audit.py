@@ -261,6 +261,47 @@ class ModelAuditTests(unittest.TestCase):
         from model.numeric import MODEL_SOURCE
         self.assertTrue(sources[max(sources)].startswith(MODEL_SOURCE))
 
+    def test_verified_fpl_availability_before_asof_applies_while_future_ignored(self):
+        from sources.fpl import FPL_SOURCE
+        before = self.upcoming_lambdas()
+        # Future verified snapshot (after 19:00 as_of) must NOT alter prediction
+        self.conn.execute(
+            "INSERT INTO availability (team_id,player_name,type,importance,source,updated_at) VALUES ('home','Future Star','injury','key',?,'2026-01-10T19:30:00+00:00')",
+            (FPL_SOURCE,),
+        )
+        self.assertEqual(self.upcoming_lambdas(), before)
+        # Pre-cutoff verified FPL key injury MUST reduce home lambda
+        self.conn.execute(
+            "INSERT INTO availability (team_id,player_name,type,importance,source,updated_at) VALUES ('home','Key Striker','injury','key',?,'2026-01-09T12:00:00+00:00')",
+            (FPL_SOURCE,),
+        )
+        after = self.upcoming_lambdas()
+        self.assertLess(after[0], before[0])
+
+    def test_weighted_attacking_rotation_penalizes_core_forwards_dropped(self):
+        base_xi = [{'name': f'D{i}', 'starter': True, 'position': 'DF'} for i in range(5)] + \
+                  [{'name': f'M{i}', 'starter': True, 'position': 'MF'} for i in range(4)] + \
+                  [{'name': f'F{i}', 'starter': True, 'position': 'FW'} for i in range(2)]
+        for idx, day in enumerate(('2026-01-02', '2026-01-05', '2026-01-08')):
+            mid = f'prev_{idx}'
+            self.match(mid, f'{day}T20:00:00Z')
+            self.conn.execute(
+                "INSERT INTO lineups (match_id,team_id,players,is_official,updated_at) VALUES (?,'home',?,1,?)",
+                (mid, json.dumps(base_xi), f'{day}T19:00:00+00:00'),
+            )
+        # Drop both core forwards (2 regular FW starters -> weighted 2 * 1.30 * 1.20 = 3.12 >= 2.4)
+        rotated = base_xi[:9] + [
+            {'name': 'Sub1', 'starter': True, 'position': 'FW'},
+            {'name': 'Sub2', 'starter': True, 'position': 'FW'},
+        ]
+        self.conn.execute(
+            "INSERT INTO lineups (match_id,team_id,players,is_official,updated_at) VALUES ('target','home',?,1,'2026-01-10T19:00:00+00:00')",
+            (json.dumps(rotated),),
+        )
+        mult, cnt = predict._detect_lineup_rotation(self.conn, 'target', 'home')
+        self.assertEqual(cnt, 2)
+        self.assertLess(mult, 1.0)
+
 
 if __name__ == '__main__':
     unittest.main()
