@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import re
 from typing import Any
 
 import httpx
@@ -40,6 +41,7 @@ def _parse_utc_iso(raw: str | None) -> str | None:
     s = raw.strip()
     if len(s) <= 10:
         return None
+    s = re.sub(r"\.(\d{1,5})(?=[+-]\d{2}:\d{2}|Z|$)", lambda m: "." + m.group(1).ljust(6, "0"), s)
     if s.endswith("Z"):
         s = s[:-1] + "+00:00"
     try:

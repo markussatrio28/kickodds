@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import hashlib
 import math
+import re
 import sys
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -34,7 +35,7 @@ from sources.openfootball import load_historical_matches, normalize_team_name
 
 
 def _parse_dt(iso_str: str) -> datetime:
-    s = iso_str.replace("Z", "+00:00")
+    s = re.sub(r"\.(\d{1,5})(?=[+-]\d{2}:\d{2}|Z|$)", lambda m: "." + m.group(1).ljust(6, "0"), iso_str.strip()).replace("Z", "+00:00")
     dt = datetime.fromisoformat(s)
     if dt.tzinfo is None:
         dt = dt.replace(tzinfo=timezone.utc)
@@ -215,7 +216,8 @@ def _load_verified_availability(
     for r in rows:
         raw_ts = str(r["updated_at"] or "").strip()
         try:
-            dt = datetime.fromisoformat(raw_ts.replace("Z", "+00:00"))
+            norm_ts = re.sub(r"\.(\d{1,5})(?=[+-]\d{2}:\d{2}|Z|$)", lambda m: "." + m.group(1).ljust(6, "0"), raw_ts).replace("Z", "+00:00")
+            dt = datetime.fromisoformat(norm_ts)
         except ValueError:
             continue
         if dt.tzinfo is None or dt.astimezone(timezone.utc) >= as_of:

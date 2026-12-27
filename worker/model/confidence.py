@@ -20,7 +20,9 @@ def confidence_label(percentages, *, data_ready=False, evidence=None):
 
 def _instant(value):
     from datetime import datetime
-    dt = datetime.fromisoformat(value.replace('Z', '+00:00'))
+    import re
+    norm = re.sub(r"\.(\d{1,5})(?=[+-]\d{2}:\d{2}|Z|$)", lambda m: "." + m.group(1).ljust(6, "0"), value.strip())
+    dt = datetime.fromisoformat(norm.replace('Z', '+00:00'))
     if dt.tzinfo is None:
         raise ValueError('timezone required')
     return dt

@@ -740,9 +740,11 @@ def sync_all_to_supabase(db_path: Path = DB_PATH) -> dict[str, int]:
 
         # Snapshot IDs are database-local; never deduplicate different creation times.
         from datetime import datetime
+        import re
 
         def snapshot_key(row):
-            return (row["match_id"], row["version"], datetime.fromisoformat(row["created_at"].replace("Z", "+00:00")))
+            raw = re.sub(r"\.(\d{1,5})(?=[+-]\d{2}:\d{2}|Z|$)", lambda m: "." + m.group(1).ljust(6, "0"), row["created_at"].strip())
+            return (row["match_id"], row["version"], datetime.fromisoformat(raw.replace("Z", "+00:00")))
 
         factors_by_prediction: dict[int, list[dict[str, Any]]] = {}
         for factor in conn.execute("SELECT * FROM prediction_factors ORDER BY id").fetchall():
